@@ -5,6 +5,8 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Get You Collab — Workspace Access</title>
   <link rel="icon" type="image/png" href="logo.png" />
+  <link rel="preconnect" href="https://accounts.google.com" crossorigin>
+  <link rel="dns-prefetch" href="https://accounts.google.com">
   <script src="https://cdn.tailwindcss.com"></script>
   <script src="https://accounts.google.com/gsi/client" async defer></script>
 
@@ -221,130 +223,182 @@
           <!-- YOUR EXISTING #creatorForm AND #brandForm GO RIGHT HERE -->
           <!-- (Use gradient button styling on submit buttons: bg-gradient-to-r from-[#0B35C2] via-[#1749E8] to-[#1982FF] hover:opacity-95 text-white shadow-md shadow-blue-600/20) -->
           <!-- CREATOR FORM -->
-<form id="creatorForm" onsubmit="handleEmailAuth(event, 'CREATOR')" novalidate class="space-y-3.5">
+<!-- CREATOR FORM -->
+<!-- CREATOR FORM -->
+          <form id="creatorForm" onsubmit="handleEmailAuth(event, 'CREATOR')" novalidate class="space-y-3.5">
 
-  <!-- STEP PROGRESS INDICATOR (Only visible in Sign Up mode) -->
-  <div id="creatorStepIndicator" class="hidden items-center justify-between bg-slate-50 border border-slate-200 rounded-xl px-3.5 py-2">
-    <span id="creatorStepLabel" class="text-[11px] font-bold uppercase tracking-wider text-[#008CFF]">Step 1 of 3 — Basic Info</span>
-    <div class="flex items-center gap-1.5">
-      <span id="stepDot1" class="w-5 h-1.5 rounded-full bg-[#008CFF] transition-all"></span>
-      <span id="stepDot2" class="w-5 h-1.5 rounded-full bg-slate-200 transition-all"></span>
-      <span id="stepDot3" class="w-5 h-1.5 rounded-full bg-slate-200 transition-all"></span>
-    </div>
-  </div>
+            <!-- STEP PROGRESS INDICATOR (Only visible in Sign Up mode) -->
+            <div id="creatorStepIndicator" class="hidden items-center justify-between bg-slate-50 border border-slate-200 rounded-xl px-3.5 py-2">
+              <span id="creatorStepLabel" class="text-[11px] font-bold uppercase tracking-wider text-[#008CFF]">Step 1 of 4 — Basic Info</span>
+              <div class="flex items-center gap-1.5">
+                <span id="stepDot1" class="w-4 h-1.5 rounded-full bg-[#008CFF] transition-all"></span>
+                <span id="stepDot2" class="w-4 h-1.5 rounded-full bg-slate-200 transition-all"></span>
+                <span id="stepDot3" class="w-4 h-1.5 rounded-full bg-slate-200 transition-all"></span>
+                <span id="stepDot4" class="w-4 h-1.5 rounded-full bg-slate-200 transition-all"></span>
+              </div>
+            </div>
 
-  <!-- STEP 1: Name, Phone, Email (Email also doubles as Sign In field) -->
-  <div id="creatorStep1" class="space-y-3.5">
-    <div id="creatorSignupStep1Fields" class="hidden space-y-3.5">
-      <div>
-        <label class="block text-[11px] font-bold uppercase tracking-wider text-slate-500 mb-1">Creator Full Name <span class="text-rose-500">*</span></label>
-        <input type="text" id="creatorName" placeholder="e.g. Your Name" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 bg-white text-slate-900 placeholder-slate-400 text-sm focus:outline-none focus:border-[#008CFF]" />
-      </div>
-      <div>
-        <label class="block text-[11px] font-bold uppercase tracking-wider text-slate-500 mb-1">WhatsApp / Phone <span class="text-rose-500">*</span></label>
-        <input type="tel" id="creatorPhone" placeholder="e.g. 9867043805" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 bg-white text-slate-900 placeholder-slate-400 text-sm focus:outline-none focus:border-[#008CFF]" />
-      </div>
-    </div>
+            <!-- STEP 1: Name, Phone, Email (Email also doubles as Sign In field) -->
+            <div id="creatorStep1" class="space-y-3.5">
+              <div id="creatorSignupStep1Fields" class="hidden space-y-3.5">
+                <div>
+                  <label class="block text-[11px] font-bold uppercase tracking-wider text-slate-500 mb-1">Creator Full Name <span class="text-rose-500">*</span></label>
+                  <input type="text" id="creatorName" placeholder="e.g. Your Name" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 bg-white text-slate-900 placeholder-slate-400 text-sm focus:outline-none focus:border-[#008CFF]" />
+                </div>
+                <div>
+                  <label class="block text-[11px] font-bold uppercase tracking-wider text-slate-500 mb-1">WhatsApp / Phone <span class="text-rose-500">*</span></label>
+                  <input type="tel" id="creatorPhone" placeholder="e.g. 9867043805" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 bg-white text-slate-900 placeholder-slate-400 text-sm focus:outline-none focus:border-[#008CFF]" />
+                </div>
+              </div>
 
-    <div>
-      <label class="block text-[11px] font-bold uppercase tracking-wider text-slate-500 mb-1">Creator Email <span class="text-rose-500">*</span></label>
-      <input type="email" id="creatorEmail" required placeholder="creator@gmail.com" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 bg-white text-slate-900 placeholder-slate-400 text-sm focus:outline-none focus:border-[#008CFF]" />
-    </div>
+              <div>
+                <label class="block text-[11px] font-bold uppercase tracking-wider text-slate-500 mb-1">Creator Email <span class="text-rose-500">*</span></label>
+                <input type="email" id="creatorEmail" required placeholder="creator@gmail.com" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 bg-white text-slate-900 placeholder-slate-400 text-sm focus:outline-none focus:border-[#008CFF]" />
+              </div>
 
-    <!-- Step 1 Next Button (Sign Up mode only) -->
-    <button type="button" id="creatorStep1NextBtn" onclick="nextCreatorStep(2)" class="hidden w-full py-3 rounded-xl bg-[#008CFF] hover:bg-[#1749E8] text-white font-bold text-sm transition">
-      Continue →
-    </button>
-  </div>
+              <!-- Step 1 Next Button (Sign Up mode only) -->
+              <button type="button" id="creatorStep1NextBtn" onclick="nextCreatorStep(2)" class="hidden w-full py-3 rounded-xl bg-[#008CFF] hover:bg-[#1749E8] text-white font-bold text-sm transition">
+                Continue →
+              </button>
+            </div>
 
-  <!-- STEP 2: Handle, Platform, Followers, Profile Link (Sign Up mode only) -->
-  <div id="creatorStep2" class="hidden space-y-3.5">
-    <div>
-      <label class="block text-[11px] font-bold uppercase tracking-wider text-slate-500 mb-1">Creator Handle <span class="text-rose-500">*</span></label>
-      <input type="text" id="creatorHandle" placeholder="@yourhandle" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 bg-white text-slate-900 placeholder-slate-400 text-sm focus:outline-none focus:border-[#008CFF]" />
-    </div>
+            <!-- STEP 2: Age Verification & Parental Consent (Sign Up mode only) -->
+            <div id="creatorStep2" class="hidden space-y-3.5">
+              <div>
+                <div class="flex items-center justify-between mb-1">
+                  <label class="block text-[11px] font-bold uppercase tracking-wider text-slate-500">Date of Birth <span class="text-rose-500">*</span></label>
+                  <span id="creatorAgeBadge" class="hidden text-[10px] font-bold px-2 py-0.5 rounded-full"></span>
+                </div>
+                <input type="date" id="creatorDob" onchange="evaluateCreatorAge()" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 bg-white text-slate-900 text-sm focus:outline-none focus:border-[#008CFF]" />
+                <p class="text-[11px] text-slate-400 mt-1">Used to verify eligibility and guardian consent requirements.</p>
+              </div>
 
-    <div>
-      <label class="block text-[11px] font-bold uppercase tracking-wider text-slate-500 mb-1">Primary Platform <span class="text-rose-500">*</span></label>
-      <select id="creatorPlatform" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 bg-white text-slate-900 text-sm focus:outline-none focus:border-[#008CFF]">
-        <option value="" disabled selected>Select primary platform</option>
-        <option value="Instagram">Instagram</option>
-        <option value="YouTube">YouTube</option>
-        <option value="Snapchat">Snapchat</option>
-      </select>
-    </div>
+              <!-- PARENTAL CONSENT SECTION (Auto-reveals when Age < 18) -->
+              <div id="parentConsentBox" class="hidden p-3.5 rounded-xl bg-amber-50/90 border border-amber-200 space-y-2.5">
+                <div class="flex items-start gap-2">
+                  <span class="text-amber-600 text-sm font-extrabold">⚠️</span>
+                  <div>
+                    <p class="text-xs font-extrabold text-amber-900">Parental / Legal Guardian Consent Required (Under 18)</p>
+                    <p class="text-[11px] text-amber-800 leading-relaxed mt-0.5">
+                      Creators below 18 years of age must provide verified parent or legal guardian details to register on GetYouCollab.
+                    </p>
+                  </div>
+                </div>
 
-    <div>
-      <label class="block text-[11px] font-bold uppercase tracking-wider text-slate-500 mb-1">Followers / Subscriber Count <span class="text-rose-500">*</span></label>
-      <select id="creatorFollowerTier" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 bg-white text-slate-900 text-sm focus:outline-none focus:border-[#008CFF]">
-        <option value="" disabled selected>Select audience size</option>
-        <option value="1K - 10K (Nano Creator)">1K - 10K (Nano Creator)</option>
-        <option value="10K - 50K (Micro Creator)">10K - 50K (Micro Creator)</option>
-        <option value="50K - 200K (Mid-Tier Creator)">50K - 200K (Mid-Tier Creator)</option>
-        <option value="200K - 1M (Macro Creator)">200K - 1M (Macro Creator)</option>
-        <option value="1M+ (Mega / Celebrity)">1M+ (Mega / Celebrity)</option>
-      </select>
-    </div>
+                <div>
+                  <label class="block text-[10px] font-bold uppercase tracking-wider text-amber-900 mb-1">Parent / Guardian Full Name <span class="text-rose-500">*</span></label>
+                  <input type="text" id="parentName" placeholder="e.g. Parent or Guardian Name" class="w-full px-3 py-2 rounded-lg border border-amber-300 bg-white text-slate-900 placeholder-slate-400 text-xs focus:outline-none focus:border-[#008CFF]" />
+                </div>
 
-    <div>
-      <label class="block text-[11px] font-bold uppercase tracking-wider text-slate-500 mb-1">Profile Link <span class="text-rose-500">*</span></label>
-      <input type="url" id="creatorProfileLink" placeholder="https://instagram.com/yourhandle" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 bg-white text-slate-900 placeholder-slate-400 text-sm focus:outline-none focus:border-[#008CFF]" />
-    </div>
+                <div>
+                  <label class="block text-[10px] font-bold uppercase tracking-wider text-amber-900 mb-1">Parent / Guardian Email or Phone <span class="text-rose-500">*</span></label>
+                  <input type="text" id="parentContact" placeholder="e.g. parent@gmail.com or 98XXXXXXXX" class="w-full px-3 py-2 rounded-lg border border-amber-300 bg-white text-slate-900 placeholder-slate-400 text-xs focus:outline-none focus:border-[#008CFF]" />
+                </div>
 
-    <div class="flex gap-2.5 pt-1">
-      <button type="button" onclick="nextCreatorStep(1)" class="w-1/3 py-3 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 font-bold text-sm transition">
-        ← Back
-      </button>
-      <button type="button" onclick="nextCreatorStep(3)" class="w-2/3 py-3 rounded-xl bg-[#008CFF] hover:bg-[#1749E8] text-white font-bold text-sm transition">
-        Continue →
-      </button>
-    </div>
-  </div>
+                <label class="flex items-start gap-2 cursor-pointer pt-0.5">
+                  <input type="checkbox" id="parentConsentCheckbox" class="mt-0.5 w-4 h-4 rounded border-amber-400 text-[#008CFF] focus:ring-[#008CFF]" />
+                  <span class="text-[11px] text-amber-950 font-medium leading-snug">
+                    I confirm that I am the parent or legal guardian of this creator and consent to their account creation and brand campaign participation on GetYouCollab.
+                  </span>
+                </label>
+              </div>
 
-  <!-- STEP 3: Searchable Primary Niche & Password (Password also visible in Sign In mode) -->
-  <div id="creatorStep3" class="space-y-3.5">
-    <!-- Searchable & Scrollable Niche Dropdown (Sign Up mode only) -->
-    <div id="creatorNicheWrapper" class="hidden relative">
-      <label class="block text-[11px] font-bold uppercase tracking-wider text-slate-500 mb-1">Primary Content Niche <span class="text-rose-500">*</span></label>
-      <input type="hidden" id="creatorPrimaryNiche" value="" />
+              <div class="flex gap-2.5 pt-1">
+                <button type="button" onclick="nextCreatorStep(1)" class="w-1/3 py-3 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 font-bold text-sm transition">
+                  ← Back
+                </button>
+                <button type="button" onclick="nextCreatorStep(3)" class="w-2/3 py-3 rounded-xl bg-[#008CFF] hover:bg-[#1749E8] text-white font-bold text-sm transition">
+                  Continue →
+                </button>
+              </div>
+            </div>
 
-      <button type="button" id="nicheDropdownTrigger" onclick="toggleNicheDropdown()" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 bg-white text-left text-sm flex items-center justify-between focus:outline-none focus:border-[#008CFF]">
-        <span id="nicheSelectedText" class="text-slate-400 truncate">Select your primary niche...</span>
-        <svg class="w-4 h-4 text-slate-400 shrink-0 ml-2" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-          <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7" />
-        </svg>
-      </button>
+            <!-- STEP 3: Handle, Platform, Followers, Profile Link (Sign Up mode only) -->
+            <div id="creatorStep3" class="hidden space-y-3.5">
+              <div>
+                <label class="block text-[11px] font-bold uppercase tracking-wider text-slate-500 mb-1">Creator Handle <span class="text-rose-500">*</span></label>
+                <input type="text" id="creatorHandle" placeholder="@yourhandle" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 bg-white text-slate-900 placeholder-slate-400 text-sm focus:outline-none focus:border-[#008CFF]" />
+              </div>
 
-      <!-- Dropdown Popover with Search Bar + Scrollable List -->
-      <div id="nicheDropdownMenu" class="hidden absolute z-50 left-0 right-0 mt-1.5 rounded-xl border border-slate-200 bg-white shadow-xl overflow-hidden">
-        <div class="p-2 border-b border-slate-100 bg-slate-50">
-          <input type="text" id="nicheSearchInput" oninput="filterCreatorNiches(this.value)" placeholder="Search 30+ niches..." class="w-full px-3 py-1.5 rounded-lg border border-slate-200 bg-white text-slate-900 placeholder-slate-400 text-xs focus:outline-none focus:border-[#008CFF]" />
-        </div>
-        <ul id="nicheOptionsList" class="max-h-48 overflow-y-auto divide-y divide-slate-50 text-sm text-slate-700">
-          <!-- Populated dynamically by JS -->
-        </ul>
-      </div>
-    </div>
+              <div>
+                <label class="block text-[11px] font-bold uppercase tracking-wider text-slate-500 mb-1">Primary Platform <span class="text-rose-500">*</span></label>
+                <select id="creatorPlatform" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 bg-white text-slate-900 text-sm focus:outline-none focus:border-[#008CFF]">
+                  <option value="" disabled selected>Select primary platform</option>
+                  <option value="Instagram">Instagram</option>
+                  <option value="YouTube">YouTube</option>
+                  <option value="Snapchat">Snapchat</option>
+                </select>
+              </div>
 
-    <div>
-      <div class="flex justify-between items-center mb-1">
-        <label class="block text-[11px] font-bold uppercase tracking-wider text-slate-500">Password <span class="text-rose-500">*</span></label>
-        <a href="#forgot" id="creatorForgotLink" onclick="openForgotModal(event)" class="text-[11px] font-semibold text-[#008CFF] hover:underline">Forgot password?</a>
-      </div>
-      <input type="password" id="creatorPassword" required placeholder="••••••••" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 bg-white text-slate-900 placeholder-slate-400 text-sm focus:outline-none focus:border-[#008CFF]" />
-    </div>
+              <div>
+                <label class="block text-[11px] font-bold uppercase tracking-wider text-slate-500 mb-1">Followers / Subscriber Count <span class="text-rose-500">*</span></label>
+                <select id="creatorFollowerTier" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 bg-white text-slate-900 text-sm focus:outline-none focus:border-[#008CFF]">
+                  <option value="" disabled selected>Select audience size</option>
+                  <option value="1K - 10K (Nano Creator)">1K - 10K (Nano Creator)</option>
+                  <option value="10K - 50K (Micro Creator)">10K - 50K (Micro Creator)</option>
+                  <option value="50K - 200K (Mid-Tier Creator)">50K - 200K (Mid-Tier Creator)</option>
+                  <option value="200K - 1M (Macro Creator)">200K - 1M (Macro Creator)</option>
+                  <option value="1M+ (Mega / Celebrity)">1M+ (Mega / Celebrity)</option>
+                </select>
+              </div>
 
-    <div class="flex gap-2.5 pt-1">
-      <button type="button" id="creatorStep3BackBtn" onclick="nextCreatorStep(2)" class="hidden w-1/3 py-3 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 font-bold text-sm transition">
-        ← Back
-      </button>
-      <button type="submit" id="creatorSubmitBtn" class="w-full py-3 rounded-xl bg-[#008CFF] hover:bg-[#1749E8] text-white font-bold text-sm transition">
-        Sign In as Creator →
-      </button>
-    </div>
-  </div>
+              <div>
+                <label class="block text-[11px] font-bold uppercase tracking-wider text-slate-500 mb-1">Profile Link <span class="text-rose-500">*</span></label>
+                <input type="url" id="creatorProfileLink" placeholder="https://instagram.com/yourhandle" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 bg-white text-slate-900 placeholder-slate-400 text-sm focus:outline-none focus:border-[#008CFF]" />
+              </div>
 
-</form>
+              <div class="flex gap-2.5 pt-1">
+                <button type="button" onclick="nextCreatorStep(2)" class="w-1/3 py-3 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 font-bold text-sm transition">
+                  ← Back
+                </button>
+                <button type="button" onclick="nextCreatorStep(4)" class="w-2/3 py-3 rounded-xl bg-[#008CFF] hover:bg-[#1749E8] text-white font-bold text-sm transition">
+                  Continue →
+                </button>
+              </div>
+            </div>
+
+            <!-- STEP 4: Searchable Primary Niche & Password (Password also visible in Sign In mode) -->
+            <div id="creatorStep4" class="space-y-3.5">
+              <div id="creatorNicheWrapper" class="hidden relative">
+                <label class="block text-[11px] font-bold uppercase tracking-wider text-slate-500 mb-1">Primary Content Niche <span class="text-rose-500">*</span></label>
+                <input type="hidden" id="creatorPrimaryNiche" value="" />
+
+                <button type="button" id="nicheDropdownTrigger" onclick="toggleNicheDropdown()" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 bg-white text-left text-sm flex items-center justify-between focus:outline-none focus:border-[#008CFF]">
+                  <span id="nicheSelectedText" class="text-slate-400 truncate">Select your primary niche...</span>
+                  <svg class="w-4 h-4 text-slate-400 shrink-0 ml-2" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7" />
+                  </svg>
+                </button>
+
+                <div id="nicheDropdownMenu" class="hidden absolute z-50 left-0 right-0 mt-1.5 rounded-xl border border-slate-200 bg-white shadow-xl overflow-hidden">
+                  <div class="p-2 border-b border-slate-100 bg-slate-50">
+                    <input type="text" id="nicheSearchInput" oninput="filterCreatorNiches(this.value)" placeholder="Search 30+ niches..." class="w-full px-3 py-1.5 rounded-lg border border-slate-200 bg-white text-slate-900 placeholder-slate-400 text-xs focus:outline-none focus:border-[#008CFF]" />
+                  </div>
+                  <ul id="nicheOptionsList" class="max-h-48 overflow-y-auto divide-y divide-slate-50 text-sm text-slate-700">
+                  </ul>
+                </div>
+              </div>
+
+              <div>
+                <div class="flex justify-between items-center mb-1">
+                  <label class="block text-[11px] font-bold uppercase tracking-wider text-slate-500">Password <span class="text-rose-500">*</span></label>
+                  <a href="#forgot" id="creatorForgotLink" onclick="openForgotModal(event)" class="text-[11px] font-semibold text-[#008CFF] hover:underline">Forgot password?</a>
+                </div>
+                <input type="password" id="creatorPassword" required placeholder="••••••••" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 bg-white text-slate-900 placeholder-slate-400 text-sm focus:outline-none focus:border-[#008CFF]" />
+              </div>
+
+              <div class="flex gap-2.5 pt-1">
+                <button type="button" id="creatorStep4BackBtn" onclick="nextCreatorStep(3)" class="hidden w-1/3 py-3 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 font-bold text-sm transition">
+                  ← Back
+                </button>
+                <button type="submit" id="creatorSubmitBtn" class="w-full py-3 rounded-xl bg-[#008CFF] hover:bg-[#1749E8] text-white font-bold text-sm transition">
+                  Sign In as Creator →
+                </button>
+              </div>
+            </div>
+
+          </form>
+
 
      <!-- BRAND FORM (Hidden until "I'm a Brand" is clicked) -->
       <form id="brandForm" onsubmit="handleEmailAuth(event, 'BRAND_ADMIN')" novalidate class="hidden space-y-3.5">
@@ -592,7 +646,7 @@
               <div class="border-t border-slate-200 w-full"></div>
             </div>
 
-            <div id="googleBtnContainer" class="w-full flex justify-center"></div>
+            <div id="googleBtnContainer" class="w-full min-h-[44px] flex items-center justify-center"></div>
           </div>
 
         </div>
@@ -660,40 +714,109 @@
     });
 
     function syncCreatorFormMode(isReg) {
-      ["creatorSignupStep1Fields", "creatorStep1NextBtn", "creatorNicheWrapper", "creatorStep3BackBtn"]
-        .forEach(id => document.getElementById(id).classList.toggle("hidden", !isReg));
+      ["creatorSignupStep1Fields", "creatorStep1NextBtn", "creatorNicheWrapper", "creatorStep4BackBtn"]
+        .forEach(id => document.getElementById(id)?.classList.toggle("hidden", !isReg));
       const ind = document.getElementById("creatorStepIndicator");
-      ind.classList.toggle("hidden", !isReg);
-      ind.classList.toggle("flex", isReg);
-      document.getElementById("creatorForgotLink").classList.toggle("hidden", isReg);
+      ind?.classList.toggle("hidden", !isReg);
+      ind?.classList.toggle("flex", isReg);
+      document.getElementById("creatorForgotLink")?.classList.toggle("hidden", isReg);
       document.getElementById("creatorSubmitBtn").className = `${isReg ? "w-2/3" : "w-full"} py-3 rounded-xl bg-[#008CFF] hover:bg-[#1749E8] text-white font-bold text-sm transition`;
 
       if (isReg) {
         nextCreatorStep(1, true);
       } else {
-        ["creatorStep1", "creatorStep3"].forEach(id => document.getElementById(id).classList.remove("hidden"));
-        document.getElementById("creatorStep2").classList.add("hidden");
+        ["creatorStep1", "creatorStep4"].forEach(id => document.getElementById(id)?.classList.remove("hidden"));
+        ["creatorStep2", "creatorStep3"].forEach(id => document.getElementById(id)?.classList.add("hidden"));
       }
+    }
+
+    function calculateAgeFromDob(dobStr) {
+      if (!dobStr) return null;
+      const dob = new Date(dobStr);
+      if (Number.isNaN(dob.getTime())) return null;
+      const today = new Date();
+      let age = today.getFullYear() - dob.getFullYear();
+      const m = today.getMonth() - dob.getMonth();
+      if (m < 0 || (m === 0 && today.getDate() < dob.getDate())) age--;
+      return age;
+    }
+
+    function evaluateCreatorAge() {
+      const dobVal = document.getElementById("creatorDob")?.value;
+      const badge = document.getElementById("creatorAgeBadge");
+      const consentBox = document.getElementById("parentConsentBox");
+      if (!badge || !consentBox) return null;
+
+      const age = calculateAgeFromDob(dobVal);
+      if (age === null || age < 0) {
+        badge.classList.add("hidden");
+        consentBox.classList.add("hidden");
+        return null;
+      }
+
+      badge.classList.remove("hidden");
+      if (age < 18) {
+        badge.textContent = `Age ${age} • Guardian Consent Required`;
+        badge.className = "text-[10px] font-bold px-2 py-0.5 rounded-full bg-amber-100 text-amber-800";
+        consentBox.classList.remove("hidden");
+      } else {
+        badge.textContent = `Age ${age} • 18+ Verified`;
+        badge.className = "text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-700";
+        consentBox.classList.add("hidden");
+      }
+      return age;
     }
 
     function nextCreatorStep(step, skip = false) {
       hideAlert();
+
+      // Step 1 -> Step 2: Validate Basic Info
       if (!skip && step === 2) {
         const [n, p, e] = ["creatorName", "creatorPhone", "creatorEmail"].map(id => document.getElementById(id).value.trim());
         if (!n || !p || !e.includes("@")) return showAlert("Please enter your full name, WhatsApp/phone, and a valid email.");
       }
+
+      // Step 2 -> Step 3: Validate DOB & Under-18 Parental Consent
       if (!skip && step === 3) {
+        const dobVal = document.getElementById("creatorDob").value;
+        const age = evaluateCreatorAge();
+        if (!dobVal || age === null || age < 13 || age > 100) {
+          return showAlert("Please enter a valid Date of Birth (minimum age 13).");
+        }
+        if (age < 18) {
+          const parentName = document.getElementById("parentName").value.trim();
+          const parentContact = document.getElementById("parentContact").value.trim();
+          const consentChecked = document.getElementById("parentConsentCheckbox").checked;
+          if (!parentName || !parentContact) {
+            return showAlert("Please enter your parent or legal guardian's full name and email/phone.");
+          }
+          if (!consentChecked) {
+            return showAlert("Parental/guardian consent checkbox must be checked for creators under 18.");
+          }
+        }
+      }
+
+      // Step 3 -> Step 4: Validate Creator Profile
+      if (!skip && step === 4) {
         const hEl = document.getElementById("creatorHandle");
         const [h, pl, t, l] = ["creatorHandle", "creatorPlatform", "creatorFollowerTier", "creatorProfileLink"].map(id => document.getElementById(id).value.trim());
         if (!h || !pl || !t || !l) return showAlert("Please fill in your handle, platform, follower count, and profile link.");
         if (!h.startsWith("@")) hEl.value = "@" + h;
       }
-      [1, 2, 3].forEach(i => {
-        document.getElementById(`creatorStep${i}`).classList.toggle("hidden", i !== step);
-        document.getElementById(`stepDot${i}`).classList.toggle("bg-[#008CFF]", i <= step);
-        document.getElementById(`stepDot${i}`).classList.toggle("bg-slate-200", i > step);
+
+      [1, 2, 3, 4].forEach(i => {
+        document.getElementById(`creatorStep${i}`)?.classList.toggle("hidden", i !== step);
+        document.getElementById(`stepDot${i}`)?.classList.toggle("bg-[#008CFF]", i <= step);
+        document.getElementById(`stepDot${i}`)?.classList.toggle("bg-slate-200", i > step);
       });
-      document.getElementById("creatorStepLabel").textContent = ["", "Step 1 of 3 — Basic Info", "Step 2 of 3 — Creator Profile", "Step 3 of 3 — Niche & Password"][step];
+
+      document.getElementById("creatorStepLabel").textContent = [
+        "",
+        "Step 1 of 4 — Basic Info",
+        "Step 2 of 4 — Age & Consent",
+        "Step 3 of 4 — Creator Profile",
+        "Step 4 of 4 — Niche & Password"
+      ][step];
     }
 
     // function switchPortal(role) {
@@ -837,12 +960,32 @@
           const primary_niche = document.getElementById("creatorPrimaryNiche").value.trim();
           if (!primary_niche) return showAlert("Please select your Primary Content Niche.");
 
+          const dob = document.getElementById("creatorDob").value;
+          const age = evaluateCreatorAge();
+          if (!dob || age === null || age < 13 || age > 100) {
+            return showAlert("Please enter a valid Date of Birth.");
+          }
+
+          const is_minor = age < 18;
+          const parent_name = is_minor ? document.getElementById("parentName").value.trim() : null;
+          const parent_contact = is_minor ? document.getElementById("parentContact").value.trim() : null;
+          const parent_consent_given = is_minor ? document.getElementById("parentConsentCheckbox").checked : false;
+
+          if (is_minor && (!parent_name || !parent_contact || !parent_consent_given)) {
+            return showAlert("Parental/guardian details and consent are required for creators under 18.");
+          }
+
           payload = {
             role,
             email,
             password,
             full_name: document.getElementById("creatorName").value.trim(),
             phone_number: document.getElementById("creatorPhone").value.trim(),
+            dob,
+            is_minor,
+            parent_consent_given,
+            parent_name,
+            parent_contact,
             creator_handle: document.getElementById("creatorHandle").value.trim(),
             primary_platform: document.getElementById("creatorPlatform").value,
             follower_tier: document.getElementById("creatorFollowerTier").value,
@@ -1057,7 +1200,33 @@
       }
     }
 
+    function renderGoogleAuthButton(clientId, attempts = 0) {
+      if (!window.google || !window.google.accounts || !window.google.accounts.id) {
+        if (attempts < 25) {
+          setTimeout(() => renderGoogleAuthButton(clientId, attempts + 1), 200);
+        }
+        return;
+      }
+
+      google.accounts.id.initialize({
+        client_id: clientId,
+        callback: handleGoogleResponse
+      });
+
+      const container = document.getElementById("googleBtnContainer");
+      if (container) {
+        container.innerHTML = "";
+        google.accounts.id.renderButton(container, {
+          theme: "outline",
+          size: "large",
+          width: 320,
+          text: "continue_with"
+        });
+      }
+    }
+
     window.addEventListener("DOMContentLoaded", async () => {
+      initCookieConsent();
       filterCreatorNiches();
       try {
         const res = await fetch("/api/v1/auth/config");
@@ -1068,14 +1237,7 @@
           msg.classList.remove("hidden");
           return;
         }
-        google.accounts.id.initialize({
-          client_id: cfg.google_client_id,
-          callback: handleGoogleResponse
-        });
-        google.accounts.id.renderButton(
-          document.getElementById("googleBtnContainer"),
-          { theme: "outline", size: "large", width: 320, text: "continue_with" }
-        );
+        renderGoogleAuthButton(cfg.google_client_id);
       } catch (e) {
         console.error("Auth config load failed:", e);
       }
@@ -1383,5 +1545,50 @@
   })();
 
 </script>
+
+<!-- COOKIE CONSENT BANNER (Bottom-Left on Desktop so Right-Side Auth Card Stays Clear) -->
+<div id="cookieConsentBanner" class="hidden fixed bottom-4 left-4 right-4 md:left-6 md:right-auto md:bottom-6 md:max-w-md z-[9999] bg-white border border-slate-200 shadow-2xl rounded-2xl p-4 sm:p-5">
+  <div class="flex items-start gap-3">
+    <div class="w-9 h-9 rounded-xl bg-blue-50 text-[#1749E8] flex items-center justify-center shrink-0 font-bold text-base">
+      🍪
+    </div>
+    <div class="flex-1">
+      <h4 class="text-sm font-extrabold text-[#111A2A]">We value your privacy</h4>
+      <p class="text-xs text-slate-600 leading-relaxed mt-1">
+        GetYouCollab uses <strong>essential cookies & local storage</strong> to keep you securely logged in and process campaign payments, plus optional analytics to improve platform performance.
+      </p>
+      <div class="flex flex-wrap items-center gap-2 mt-3.5">
+        <button type="button" onclick="setCookieConsent('all')" class="px-3.5 py-2 rounded-xl bg-gradient-to-r from-[#0B35C2] via-[#1749E8] to-[#1982FF] hover:opacity-95 text-white text-xs font-bold transition shadow-sm">
+          Yes, Accept All
+        </button>
+        <button type="button" onclick="setCookieConsent('essential')" class="px-3.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-bold transition">
+          Accept Essential
+        </button>
+        <button type="button" onclick="setCookieConsent('declined')" class="px-3.5 py-2 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-slate-600 text-xs font-semibold transition">
+          No
+        </button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script>
+  function initCookieConsent() {
+    const choice = localStorage.getItem("gyc_cookie_consent");
+    const banner = document.getElementById("cookieConsentBanner");
+    if (!choice && banner) {
+      banner.classList.remove("hidden");
+    }
+  }
+
+  function setCookieConsent(choice) {
+    localStorage.setItem("gyc_cookie_consent", choice);
+    localStorage.setItem("gyc_cookie_consent_at", new Date().toISOString());
+    document.getElementById("cookieConsentBanner")?.classList.add("hidden");
+  }
+
+  document.addEventListener("DOMContentLoaded", initCookieConsent);
+</script>
+
 </body>
 </html>

@@ -8,7 +8,7 @@ import smtplib
 import urllib.request
 import urllib.parse
 import logging
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, date
 from email.message import EmailMessage
 from decimal import Decimal
 from contextlib import asynccontextmanager
@@ -1652,6 +1652,33 @@ async def register_user(request: Request, payload: RegisterRequest):
         if not creator_handle.startswith("@"):
             creator_handle = f"@{creator_handle}"
 
+        # Server-side Age & Parental Consent validation
+        if not payload.dob:
+            raise HTTPException(status_code=400, detail="Date of birth is required for creator registration.")
+
+        today = date.today()
+        age = today.year - payload.dob.year - ((today.month, today.day) < (payload.dob.month, payload.dob.day))
+        if age < 13 or age > 100:
+            raise HTTPException(status_code=400, detail="Creators must be at least 13 years old to register.")
+
+        is_minor = 1 if age < 18 else 0
+        parent_name = (payload.parent_name or "").strip() or None
+        parent_contact = (payload.parent_contact or "").strip() or None
+        parent_consent_given = 1 if (is_minor and payload.parent_consent_given) else 0
+        parent_consent_at = datetime.utcnow() if parent_consent_given else None
+
+        if is_minor:
+            if not parent_name or not parent_contact:
+                raise HTTPException(
+                    status_code=400,
+                    detail="Parent or legal guardian full name and contact are required for creators under 18."
+                )
+            if not parent_consent_given:
+                raise HTTPException(
+                    status_code=400,
+                    detail="Parental/guardian consent is required for creators under 18."
+                )
+        
     hashed_pw = get_password_hash(payload.password)
 
     async with get_db_cursor() as cursor:
@@ -1711,13 +1738,15 @@ async def register_user(request: Request, payload: RegisterRequest):
                 """
                 INSERT INTO influencers (
                     id, name, email, phone_number, password_hash,
-                    creator_handle, primary_platform, follower_tier, profile_link, primary_niche
+                    creator_handle, primary_platform, follower_tier, profile_link, primary_niche,
+                    dob, is_minor, parent_consent_given, parent_name, parent_contact, parent_consent_at
                 )
-                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                 """,
                 (
                     influencer_id, full_name, email, phone, hashed_pw,
-                    creator_handle, primary_platform, follower_tier, profile_link, primary_niche
+                    creator_handle, primary_platform, follower_tier, profile_link, primary_niche,
+                    payload.dob, is_minor, parent_consent_given, parent_name, parent_contact, parent_consent_at
                 )
             )
             if hasattr(ins_inf, "__await__"):

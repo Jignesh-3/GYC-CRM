@@ -1,4 +1,4 @@
-from datetime import datetime
+from datetime import datetime, date
 from decimal import Decimal
 from enum import Enum
 from typing import Optional, List, Dict, Any
@@ -220,6 +220,12 @@ class RegisterRequest(BaseModel):
     follower_tier: Optional[str] = None
     profile_link: Optional[str] = None
     primary_niche: Optional[str] = None
+    # Creator Age & Parental Consent Fields
+    dob: Optional[date] = None
+    is_minor: Optional[bool] = False
+    parent_consent_given: Optional[bool] = False
+    parent_name: Optional[str] = None
+    parent_contact: Optional[str] = None
     # Mandatory Brand Profile Fields
     website_url: Optional[str] = None
     social_media_link: Optional[str] = None
