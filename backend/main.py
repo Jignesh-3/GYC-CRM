@@ -1811,7 +1811,7 @@ async def forgot_password(request: Request, payload: ForgotPasswordRequest):
 
         # 1. Look up user in `users` by email first, then validate role in Python
         res = cursor.execute(
-            "SELECT id, email, role, is_active FROM users WHERE LOWER(TRIM(email)) = %s LIMIT 1",
+            "SELECT id, email, role, is_active, reset_otp_locked_until FROM users WHERE LOWER(TRIM(email)) = %s LIMIT 1",
             (email,)
         )
         if hasattr(res, "__await__"):
@@ -1820,7 +1820,7 @@ async def forgot_password(request: Request, payload: ForgotPasswordRequest):
         else:
             raw_user = cursor.fetchone()
 
-        user = _row_to_dict(raw_user, ["id", "email", "role", "is_active"])
+        user = _row_to_dict(raw_user, ["id", "email", "role", "is_active", "reset_otp_locked_until"])
 
         if user:
             db_role = str(user.get("role") or "").strip().upper()
@@ -1875,12 +1875,22 @@ async def forgot_password(request: Request, payload: ForgotPasswordRequest):
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="This account is currently inactive."
             )
+        # Restrciting till 10 minutes after 5 unsucesssful attempts
+        locked_until = user.get("reset_otp_locked_until")
+        if isinstance(locked_until, str):
+            locked_until = datetime.fromisoformat(locked_until)
+        if locked_until and datetime.utcnow() < locked_until:
+            remaining_mins = max(1, int((locked_until - datetime.utcnow()).total_seconds() // 60) + 1)
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                detail=f"Too many failed OTP attempts. Please try requesting a new code in {remaining_mins} minute(s)."
+            )
 
-        otp = f"{random.randint(100000, 999999)}"
-        expires_at = datetime.utcnow() + timedelta(minutes=15)
+        otp = f"{secrets.randbelow(900000) + 100000}"
+        expires_at = datetime.utcnow() + timedelta(minutes=5)
 
         upd = cursor.execute(
-            "UPDATE users SET reset_otp = %s, reset_otp_expires_at = %s WHERE id = %s",
+            "UPDATE users SET reset_otp = %s, reset_otp_expires_at = %s, reset_otp_attempts = 0, reset_otp_locked_until = NULL WHERE id = %s",
             (otp, expires_at, user["id"])
         )
         if hasattr(upd, "__await__"):
@@ -1908,7 +1918,7 @@ async def reset_password(request: Request, payload: ResetPasswordRequest):
     async with get_db_cursor() as cursor:
         res = cursor.execute(
             """
-            SELECT id, email, role, brand_id, influencer_id, is_active, reset_otp, reset_otp_expires_at
+            SELECT id, email, role, brand_id, influencer_id, is_active, reset_otp, reset_otp_expires_at, reset_otp_attempts
             FROM users
             WHERE LOWER(TRIM(email)) = %s
             """,
@@ -1922,7 +1932,7 @@ async def reset_password(request: Request, payload: ResetPasswordRequest):
 
         user = _extract_user_row(
             raw_user,
-            ["id", "email", "role", "brand_id", "influencer_id", "is_active", "reset_otp", "reset_otp_expires_at"]
+            ["id", "email", "role", "brand_id", "influencer_id", "is_active", "reset_otp", "reset_otp_expires_at", "reset_otp_attempts"]
         )
 
         if not user:
@@ -1937,26 +1947,81 @@ async def reset_password(request: Request, payload: ResetPasswordRequest):
                 detail="This account is currently inactive."
             )
 
-        if not user.get("reset_otp") or str(user["reset_otp"]).strip() != payload.otp.strip():
+        stored_otp = str(user.get("reset_otp") or "").strip()
+        attempts = int(user.get("reset_otp_attempts") or 0)
+
+        if not stored_otp:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Invalid 6-digit verification code."
+                detail="No active verification code found. Please request a new one."
             )
 
         expires_at = user.get("reset_otp_expires_at")
         if isinstance(expires_at, str):
             expires_at = datetime.fromisoformat(expires_at)
         if not expires_at or datetime.utcnow() > expires_at:
+            clr = cursor.execute(
+                "UPDATE users SET reset_otp = NULL, reset_otp_expires_at = NULL, reset_otp_attempts = 0 WHERE id = %s",
+                (user["id"],)
+            )
+            if hasattr(clr, "__await__"):
+                await clr
+            conn = getattr(cursor, "connection", None)
+            if conn and hasattr(conn, "commit"):
+                commit_res = conn.commit()
+                if hasattr(commit_res, "__await__"):
+                    await commit_res
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="Verification code has expired. Please request a new one."
+            )
+
+         # Cooldown for the 10 mins after unsuccessful login
+        if not secrets.compare_digest(stored_otp, payload.otp.strip()):
+            new_attempts = attempts + 1
+            if new_attempts >= 5:
+                locked_until = datetime.utcnow() + timedelta(minutes=10)
+                lock_upd = cursor.execute(
+                    """
+                    UPDATE users
+                    SET reset_otp = NULL, reset_otp_expires_at = NULL, reset_otp_attempts = 0, reset_otp_locked_until = %s
+                    WHERE id = %s
+                    """,
+                    (locked_until, user["id"])
+                )
+                if hasattr(lock_upd, "__await__"):
+                    await lock_upd
+                conn = getattr(cursor, "connection", None)
+                if conn and hasattr(conn, "commit"):
+                    commit_res = conn.commit()
+                    if hasattr(commit_res, "__await__"):
+                        await commit_res
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="Too many failed attempts. Your verification code has been invalidated—please wait 10 minutes before requesting a new one."
+                )
+
+            inc_upd = cursor.execute(
+                "UPDATE users SET reset_otp_attempts = %s WHERE id = %s",
+                (new_attempts, user["id"])
+            )
+            if hasattr(inc_upd, "__await__"):
+                await inc_upd
+            conn = getattr(cursor, "connection", None)
+            if conn and hasattr(conn, "commit"):
+                commit_res = conn.commit()
+                if hasattr(commit_res, "__await__"):
+                    await commit_res
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Invalid 6-digit verification code. {5 - new_attempts} attempt(s) remaining."
             )
 
         hashed = get_password_hash(payload.new_password)
         upd = cursor.execute(
             """
             UPDATE users
-            SET password_hash = %s, reset_otp = NULL, reset_otp_expires_at = NULL
+            SET password_hash = %s, reset_otp = NULL, reset_otp_expires_at = NULL, reset_otp_attempts = 0, reset_otp_locked_until = NULL
             WHERE id = %s
             """,
             (hashed, user["id"])
