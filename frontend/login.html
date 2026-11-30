@@ -908,43 +908,48 @@
     }
 
     function completeLogin(data) {
-      const normalizedRole = (data.role || "CREATOR").toUpperCase();
+  const normalizedRole = (data.role || "CREATOR").toUpperCase();
 
-      localStorage.setItem("access_token", data.access_token);
-      localStorage.setItem("gyc_token", data.access_token);
-      localStorage.setItem("user_role", normalizedRole);
-      localStorage.setItem("gyc_role", normalizedRole);
-      localStorage.setItem("user_email", data.email || "");
-      localStorage.setItem("gyc_email", data.email || "");
+  // Remove any legacy JWTs from localStorage; auth now uses the HttpOnly cookie
+  localStorage.removeItem("access_token");
+  localStorage.removeItem("gyc_token");
 
-      if (data.influencer_id) {
-        localStorage.setItem("influencer_id", data.influencer_id);
-        localStorage.setItem("active_influencer_id", data.influencer_id);
-        localStorage.removeItem("brand_id");
-        localStorage.removeItem("active_brand_id");
-      } else if (data.brand_id) {
-        localStorage.setItem("brand_id", data.brand_id);
-        localStorage.setItem("active_brand_id", data.brand_id);
-        localStorage.removeItem("influencer_id");
-        localStorage.removeItem("active_influencer_id");
-      } else {
-        localStorage.removeItem("influencer_id");
-        localStorage.removeItem("active_influencer_id");
-        localStorage.removeItem("brand_id");
-        localStorage.removeItem("active_brand_id");
-      }
-      
-      if (data.onboarding_required) localStorage.setItem("gyc_onboarding_required", "true");
-        else localStorage.removeItem("gyc_onboarding_required");
-      if (normalizedRole === "SUPER_ADMIN" || normalizedRole === "ADMIN") {
-        window.location.href = "/index.html?view=admin";
-      } else if (normalizedRole === "BRAND_ADMIN" || normalizedRole === "BRAND") {
-        window.location.href = "/index.html?view=brand";
-      } else {
-        window.location.href = "/index.html?view=creator";
-      }
-      
-    }
+  localStorage.setItem("user_role", normalizedRole);
+  localStorage.setItem("gyc_role", normalizedRole);
+  localStorage.setItem("user_email", data.email || "");
+  localStorage.setItem("gyc_email", data.email || "");
+
+  if (data.influencer_id) {
+    localStorage.setItem("influencer_id", data.influencer_id);
+    localStorage.setItem("active_influencer_id", data.influencer_id);
+    localStorage.removeItem("brand_id");
+    localStorage.removeItem("active_brand_id");
+  } else if (data.brand_id) {
+    localStorage.setItem("brand_id", data.brand_id);
+    localStorage.setItem("active_brand_id", data.brand_id);
+    localStorage.removeItem("influencer_id");
+    localStorage.removeItem("active_influencer_id");
+  } else {
+    localStorage.removeItem("influencer_id");
+    localStorage.removeItem("active_influencer_id");
+    localStorage.removeItem("brand_id");
+    localStorage.removeItem("active_brand_id");
+  }
+
+  if (data.onboarding_required) {
+    localStorage.setItem("gyc_onboarding_required", "true");
+  } else {
+    localStorage.removeItem("gyc_onboarding_required");
+  }
+
+  if (normalizedRole === "SUPER_ADMIN" || normalizedRole === "ADMIN") {
+    window.location.href = "/index.html?view=admin";
+  } else if (normalizedRole === "BRAND_ADMIN" || normalizedRole === "BRAND") {
+    window.location.href = "/index.html?view=brand";
+  } else {
+    window.location.href = "/index.html?view=creator";
+  }
+}
 
     async function handleEmailAuth(e, role) {
       e.preventDefault();
@@ -1029,6 +1034,7 @@
         const res = await fetch(endpoint, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
+          credentials: "include",
           body: JSON.stringify(payload)
         });
         const rawText = await res.text();
@@ -1066,6 +1072,7 @@
         const res = await fetch("/api/v1/auth/google", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
+          credentials: "include",
           body: JSON.stringify({
             credential: response.credential,
             role: activeRole
@@ -1185,6 +1192,7 @@
         const res = await fetch("/api/v1/auth/reset-password", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
+          credentials: "include",
           body: JSON.stringify({ email, otp, new_password: newPassword })
         });
         const data = await res.json();

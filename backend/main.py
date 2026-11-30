@@ -18,11 +18,14 @@ import pymysql
 import hmac
 import hashlib
 import httpx
+import bcrypt
+import jwt
+from jwt.exceptions import PyJWTError
 
 from google.oauth2 import id_token
 from google.auth.transport import requests as google_requests
 from fastapi import FastAPI, HTTPException, status, Query, Depends, Request
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, Response
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import FileResponse
@@ -101,6 +104,11 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+# Securtiy keys
+SECRET_KEY = os.getenv("JWT_SECRET_KEY", "your-fallback-super-secure-secret-key-change-this")
+ALGORITHM = "HS256"
+ACCESS_TOKEN_EXPIRE_MINUTES = 60 * 24  # 24 hours
 
 # --- 1. Health & Heartbeat ---
 @app.get("/api/v1/health", tags=["System"])
@@ -1308,7 +1316,7 @@ from backend.security import verify_password, create_access_token
 
 @app.post("/api/v1/auth/login", response_model=LoginResponse)
 @limiter.limit("5/minute")
-async def login(request: Request, payload: LoginRequest):
+async def login(request: Request, response: Response, payload: LoginRequest):
     async with get_db_cursor() as cursor:
         # ... keep all your existing code below this untouched ...
         query = """
@@ -1358,7 +1366,7 @@ async def login(request: Request, payload: LoginRequest):
         }
         redirect_url = redirect_map.get(user["role"], "/index.html")
 
-        return LoginResponse(
+        login_data = LoginResponse(
             access_token=token,
             token_type="bearer",
             role=user["role"],
@@ -1367,8 +1375,84 @@ async def login(request: Request, payload: LoginRequest):
             influencer_id=user["influencer_id"],
             redirect_url=redirect_url
         )
+        _set_auth_cookie(response, request, token)
+        return login_data
 
 # --- Helpers ---
+COOKIE_NAME = "gyc_access_token"
+COOKIE_MAX_AGE = 60 * 60 * 24 * 7  # 7 days (match your JWT expiry)
+
+
+def _is_https_request(request: Request) -> bool:
+    forwarded_proto = request.headers.get("x-forwarded-proto", "").lower()
+    return request.url.scheme == "https" or forwarded_proto == "https"
+
+
+def _set_auth_cookie(response: Response, request: Request, token: str) -> None:
+    response.set_cookie(
+        key=COOKIE_NAME,
+        value=token,
+        max_age=COOKIE_MAX_AGE,
+        httponly=True,
+        secure=_is_https_request(request),  # False on http://127.0.0.1:8000, True on Render HTTPS
+        samesite="lax",
+        path="/",
+    )
+
+
+def _clear_auth_cookie(response: Response, request: Request) -> None:
+    response.delete_cookie(
+        key=COOKIE_NAME,
+        httponly=True,
+        secure=_is_https_request(request),
+        samesite="lax",
+        path="/",
+    )
+
+
+async def get_current_user(request: Request) -> dict:
+    token = request.cookies.get(COOKIE_NAME)
+    if not token:
+        auth_header = request.headers.get("Authorization", "")
+        if auth_header.startswith("Bearer "):
+            token = auth_header.split(" ", 1)[1].strip()
+
+    if not token:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Not authenticated",
+        )
+
+    try:
+        # Uses the same SECRET_KEY and ALGORITHM as your create_access_token()
+        payload = jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM])
+        user_id = payload.get("sub") or payload.get("user_id")
+        if not user_id:
+            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid token payload")
+        return {
+            "user_id": user_id,
+            "role": payload.get("role"),
+            "brand_id": payload.get("brand_id"),
+            "influencer_id": payload.get("influencer_id"),
+        }
+    except Exception:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Session expired or invalid",
+        )
+
+
+@app.get("/api/v1/auth/me")
+async def auth_me(current_user: dict = Depends(get_current_user)):
+    return current_user
+
+
+@app.post("/api/v1/auth/logout")
+async def logout(request: Request, response: Response):
+    _clear_auth_cookie(response, request)
+    return {"message": "Logged out successfully"}
+
+
 def _build_login_response(user: dict) -> LoginResponse:
     token = create_access_token(
         user_id=user["id"],
@@ -1456,7 +1540,7 @@ def _is_user_active(val) -> bool:
 # --- 1. Sign in with Google (Paid & Active Users Only) ---
 @app.post("/api/v1/auth/google")
 @limiter.limit("15/minute")
-async def google_login(request: Request, payload: GoogleLoginRequest):
+async def google_login(request: Request, response: Response, payload: GoogleLoginRequest):
     client_id = os.getenv("GOOGLE_CLIENT_ID", "").strip()
     if not client_id:
         raise HTTPException(status_code=500, detail="Google OAuth is not configured on server.")
@@ -1562,6 +1646,7 @@ async def google_login(request: Request, payload: GoogleLoginRequest):
         login_data = _build_login_response(user)
         resp = login_data.model_dump() if hasattr(login_data, "model_dump") else dict(login_data)
         resp["onboarding_required"] = onboarding_required
+        _set_auth_cookie(response, request, login_data.access_token)
         return resp
 
 @app.post("/api/v1/creators/{influencer_id}/onboarding")
@@ -1623,7 +1708,7 @@ async def complete_brand_onboarding(brand_id: str, payload: BrandOnboardingReque
 
 @app.post("/api/v1/auth/register", response_model=LoginResponse)
 @limiter.limit("10/minute")
-async def register_user(request: Request, payload: RegisterRequest):
+async def register_user(request: Request, response: Response, payload: RegisterRequest):
     email = payload.email.strip().lower()
     full_name = payload.full_name.strip()
     requested_role = (payload.role or "CREATOR").strip().upper()
@@ -1774,7 +1859,9 @@ async def register_user(request: Request, payload: RegisterRequest):
             "is_active": 1,
             "google_sub": None,
         }
-        return _build_login_response(user)
+        login_data = _build_login_response(user)
+        _set_auth_cookie(response, request, login_data.access_token)
+        return login_data
     
 # --- 2. Forgot Password / First-Time Password Setup (Send 6-Digit OTP) ---
 def _row_to_dict(raw_row, columns):
@@ -1907,7 +1994,7 @@ async def forgot_password(request: Request, payload: ForgotPasswordRequest):
 
 @app.post("/api/v1/auth/reset-password", response_model=LoginResponse)
 @limiter.limit("5/minute")
-async def reset_password(request: Request, payload: ResetPasswordRequest):
+async def reset_password(request: Request, response: Response, payload: ResetPasswordRequest):
     email = payload.email.strip().lower()
     if len(payload.new_password) < 6:
         raise HTTPException(
@@ -2036,7 +2123,9 @@ async def reset_password(request: Request, payload: ResetPasswordRequest):
             if hasattr(commit_res, "__await__"):
                 await commit_res
 
-        return _build_login_response(user)
+        login_data = _build_login_response(user)
+        _set_auth_cookie(response, request, login_data.access_token)
+        return login_data
     
 # --- Brands Login and Data ---
 @app.get("/api/v1/brand/portal-data", tags=["Brand Portal"])

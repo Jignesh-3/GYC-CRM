@@ -288,16 +288,16 @@ async function loadDashboardData() {
     return;
   }
 
-  // Trigger the GYC Architectural Curtain Reveal once on initial portal entry
-  if (!window._gycCurtainPlayed && typeof window.triggerGycCurtainReveal === 'function') {
-    window._gycCurtainPlayed = true;
-    const roleLabel = sessionRole === 'CREATOR' 
-      ? 'Get You Collab // Creator Studio' 
-      : (sessionRole === 'BRAND' || sessionRole === 'BRAND_ADMIN') 
-        ? 'Get You Collab // Brand Partner Portal' 
-        : 'Get You Collab // Enterprise Ops';
-    window.triggerGycCurtainReveal(roleLabel);
-  }
+  // // Trigger the GYC Architectural Curtain Reveal once on initial portal entry
+  // if (!window._gycCurtainPlayed && typeof window.triggerGycCurtainReveal === 'function') {
+  //   window._gycCurtainPlayed = true;
+  //   const roleLabel = sessionRole === 'CREATOR' 
+  //     ? 'Get You Collab // Creator Studio' 
+  //     : (sessionRole === 'BRAND' || sessionRole === 'BRAND_ADMIN') 
+  //       ? 'Get You Collab // Brand Partner Portal' 
+  //       : 'Get You Collab // Enterprise Ops';
+  //   window.triggerGycCurtainReveal(roleLabel);
+  // }
 
   // Hard Guard 1: If user is a CREATOR, lock UI & load only creator data
   if (sessionRole === 'CREATOR') {
@@ -1928,23 +1928,24 @@ window.loadCreatorPortalData = async function loadCreatorPortalData() {
     if (sessionInfluencerId) {
       state.activeCreatorId = sessionInfluencerId;
     } else {
-      // Emergency recovery: Try extracting influencer_id from JWT payload
+      // Recovery: Fetch influencer_id from the HttpOnly session endpoint
       try {
-        const token = localStorage.getItem('access_token');
-        if (token) {
-          const payload = JSON.parse(atob(token.split('.')[1]));
-          if (payload.influencer_id) {
-            state.activeCreatorId = payload.influencer_id;
-            localStorage.setItem('influencer_id', payload.influencer_id);
+        const res = await fetch('/api/v1/auth/me', { credentials: 'include' });
+        if (res.ok) {
+          const me = await res.json();
+          if (me.influencer_id) {
+            state.activeCreatorId = me.influencer_id;
+            localStorage.setItem('influencer_id', me.influencer_id);
+            localStorage.setItem('active_influencer_id', me.influencer_id);
           }
         }
       } catch (e) {
-        console.error("Could not parse JWT token:", e);
+        console.error("Could not recover creator session:", e);
       }
     }
 
     if (!state.activeCreatorId) {
-      console.error("FATAL: Logged in as CREATOR but no influencer_id found in session or token.");
+      console.error("FATAL: Logged in as CREATOR but no influencer_id found in session.");
       return;
     }
   } else {
@@ -1959,7 +1960,7 @@ window.loadCreatorPortalData = async function loadCreatorPortalData() {
       }
     }
   }
-
+  
   console.log("Loading dashboard strictly for creator ID:", state.activeCreatorId);
 
   // Clear previous tables immediately to eliminate ghost/leak rows during fetch
