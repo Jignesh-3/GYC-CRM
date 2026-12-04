@@ -4,8 +4,17 @@
  */
 
 const API_BASE_URL = `${window.location.origin}/api/v1`;
+const _nativeFetch = window.fetch.bind(window);
+window.fetch = (url, options = {}) => {
+  const target = typeof url === "string" ? url : url?.url || "";
+  if (target.startsWith(window.location.origin) || target.startsWith("/")) {
+    options = { credentials: "include", ...options };
+  }
+  return _nativeFetch(url, options);
+};
 
 export const ApiClient = {
+  
   /**
    * Health & Heartbeat check
    */

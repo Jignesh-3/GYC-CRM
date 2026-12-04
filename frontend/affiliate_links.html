@@ -288,22 +288,25 @@
 
     // Safe text-first API parser to avoid JSON parse crashes on text/validation errors
     async function safeFetchJson(url, options = {}) {
-      const res = await fetch(url, options);
-      const rawText = await res.text();
-      let data = {};
-      try {
-        data = rawText ? JSON.parse(rawText) : {};
-      } catch (e) {
-        data = { detail: rawText || `HTTP ${res.status}` };
-      }
-      if (!res.ok) {
-        const msg = Array.isArray(data.detail)
-          ? data.detail.map(err => err.msg || JSON.stringify(err)).join(", ")
-          : (data.detail || `Request failed (${res.status})`);
-        throw new Error(msg);
-      }
-      return data;
-    }
+    const res = await fetch(url, {
+    credentials: "include",
+    ...options,
+  });
+    const rawText = await res.text();
+    let data = {};
+    try {
+    data = rawText ? JSON.parse(rawText) : {};
+  } catch (e) {
+    data = { detail: rawText || `HTTP ${res.status}` };
+  }
+    if (!res.ok) {
+    const msg = Array.isArray(data.detail)
+      ? data.detail.map(err => err.msg || JSON.stringify(err)).join(", ")
+      : (data.detail || `Request failed (${res.status})`);
+    throw new Error(msg);
+  }
+  return data;
+}
 
     function showToast(message) {
       const toast = document.getElementById("toast");
@@ -671,16 +674,39 @@
       showToast("Data refreshed");
     }
 
-    // Redirect anyone other than SUPER_ADMIN back to index.html
-    (function enforceSuperAdminAccess() {
-      const role = (localStorage.getItem('user_role') || '').trim().toUpperCase();
-      if (role !== 'SUPER_ADMIN') {
-        window.location.replace('/index.html');
-      }
-    })();
+    // Verify Super Admin session via HttpOnly cookie before booting page data
+// Verify Super Admin session via HttpOnly cookie before booting page data
+(async function initAffiliateLinksPage() {
+  try {
+    const res = await fetch('/api/v1/auth/me', { credentials: 'include' });
+    if (!res.ok) {
+      window.location.replace('/login.html');
+      return;
+    }
 
-    // Boot
-    refreshAllData();
-  </script>
+    const me = await res.json();
+    const role = String(me.role || '').trim().toUpperCase();
+    const rawRole = String(me.raw_role || '').trim().toUpperCase();
+    const isSuperAdmin =
+      role === 'SUPER_ADMIN' ||
+      role === 'ADMIN' ||
+      rawRole === 'SUPER_ADMIN';
+
+    if (!isSuperAdmin) {
+      window.location.replace('/index.html');
+      return;
+    }
+
+    localStorage.setItem('user_role', role);
+    if (rawRole) localStorage.setItem('raw_role', rawRole);
+
+    await refreshAllData();
+  } catch (err) {
+    console.error('Session check failed:', err);
+    window.location.replace('/login.html');
+  }
+})();
+</script>
+
 </body>
 </html>

@@ -109,33 +109,48 @@ function formatCurrency(amount) {
 // ==========================================
 
 // =============AFFILIATE LINK======================
-
-function applyAffiliateButtonAccess(userRole) {
+window.applyAffiliateButtonAccess = function (userRole, rawRole = "") {
   const btn = document.getElementById("affiliateLinksNavBtn");
   if (!btn) return;
 
+  const urlView = new URLSearchParams(window.location.search).get("view") || "";
   const role = String(userRole || "").trim().toUpperCase();
-  if (role === "SUPER_ADMIN") {
+  const raw = String(rawRole || localStorage.getItem("raw_role") || "").trim().toUpperCase();
+  const isSuperAdmin =
+    role === "SUPER_ADMIN" ||
+    role === "ADMIN" ||
+    raw === "SUPER_ADMIN" ||
+    urlView.toLowerCase() === "admin";
+
+  if (isSuperAdmin) {
     btn.classList.remove("hidden");
     btn.classList.add("inline-flex");
   } else {
     btn.classList.add("hidden");
     btn.classList.remove("inline-flex");
   }
-}
+};
+
+window.applyAffiliateButtonAccess(
+  typeof sessionRole !== "undefined" ? sessionRole : "",
+  localStorage.getItem("raw_role") || ""
+);
 
 
 window.loadBrandPortalData = async function() {
-  const activeBrandId =
-    localStorage.getItem('active_brand_id') ||
-    localStorage.getItem('brand_id') ||
-    state.currentBrand?.id;
+  const res = await fetch(`${API_BASE_URL}/brand/portal-data`, {
+    credentials: 'include'
+  });
 
-  if (!activeBrandId) {
-    console.warn('[BrandPortal] No active_brand_id found.');
+  if (!res.ok) {
+    console.error('[BrandPortal] Failed to load portal data:', res.status);
     return;
   }
 
+  const data = await res.json();
+  // Hydrate state from the authenticated backend response
+  state.currentBrand = data.brand;
+  // ... keep the rest of your existing rendering code below this line ...
   // Hide Creator Portal nav button/tab when inside Brand Admin Portal (preserves DOM & listeners)
   document.querySelectorAll('button, a, [role="tab"]').forEach((el) => {
     const label = (el.textContent || '').trim().toLowerCase();
@@ -1922,6 +1937,13 @@ window.loadCreatorPortalData = async function loadCreatorPortalData() {
   if (sessionInfluencerId === 'null' || sessionInfluencerId === 'undefined') {
     sessionInfluencerId = null;
   }
+  // 0. Apply Super Admin Affiliate Links button visibility across all roles
+if (typeof window.applyAffiliateButtonAccess === "function") {
+  window.applyAffiliateButtonAccess(
+    sessionRole,
+    localStorage.getItem("raw_role") || ""
+  );
+}
 
   // 1. If Creator session, strictly bind to their ID
   if (sessionRole === 'CREATOR') {
@@ -2960,14 +2982,11 @@ async function submitUgcForm(e) {
   };
 
   try {
-    const baseUrl = (typeof API_BASE_URL !== 'undefined' && API_BASE_URL) ? API_BASE_URL : '';
-    const token = localStorage.getItem('access_token') || localStorage.getItem('token') || '';
-
-    const orderRes = await fetch(`${baseUrl}/api/v1/ugc/create-payment-order`, {
+    const orderRes = await fetch('/api/v1/ugc/create-payment-order', {
       method: 'POST',
+      credentials: 'include',
       headers: {
         'Content-Type': 'application/json',
-        ...(token ? { Authorization: `Bearer ${token}` } : {}),
       },
       body: JSON.stringify({
         influencer_id: state.activeCreatorId,

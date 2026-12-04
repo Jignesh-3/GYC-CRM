@@ -1,49 +1,54 @@
-import uuid
-import re
-import secrets
 import os
+import re
 import json
+import uuid
+import hmac
 import random
+import hashlib
+import logging
+import secrets
 import smtplib
 import urllib.request
-import urllib.parse
-import logging
+from pathlib import Path
 from datetime import datetime, timedelta, date
 from email.message import EmailMessage
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from contextlib import asynccontextmanager
 from typing import List, Dict, Any, Optional
-from pydantic import BaseModel, EmailStr
-import pymysql
-import hmac
-import hashlib
-import httpx
-import bcrypt
-import jwt
-from jwt.exceptions import PyJWTError
+from urllib.parse import urlparse, parse_qsl, urlencode, urlunparse, quote
 
+import bcrypt
+import httpx
+import jwt
+import pymysql
+from jwt.exceptions import PyJWTError
+from pydantic import BaseModel, EmailStr
 from google.oauth2 import id_token
 from google.auth.transport import requests as google_requests
+
 from fastapi import FastAPI, HTTPException, status, Query, Depends, Request
-from fastapi.responses import FileResponse, Response
-from fastapi.responses import JSONResponse
+from fastapi.responses import FileResponse, Response, RedirectResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
-from fastapi.responses import FileResponse
 from fastapi.middleware.cors import CORSMiddleware
-from backend.security import create_access_token, decode_access_token, verify_password, get_password_hash
 from slowapi import Limiter, _rate_limit_exceeded_handler
 from slowapi.util import get_remote_address
 from slowapi.errors import RateLimitExceeded
 from slowapi.middleware import SlowAPIMiddleware
 
+from backend.security import (
+    create_access_token,
+    decode_access_token,
+    verify_password,
+    get_password_hash,
+)
 from backend.database import init_db_pool, close_db_pool, get_db_cursor
 from backend.ledger import (
-    record_new_order_and_commission, 
-    transition_order_status, 
+    record_new_order_and_commission,
+    transition_order_status,
     disburse_creator_payout,
     submit_ugc_deliverable,
     review_ugc_deliverable,
-    execute_batch_payout
+    execute_batch_payout,
 )
 from backend.schemas import (
     InfluencerBlacklistRequest,
@@ -61,10 +66,65 @@ from backend.schemas import (
     BrandOnboardingRequest,
     RegisterRequest,
     GenerateAffiliateLinkRequest,
-    UpdateLinkStatusRequest
+    UpdateLinkStatusRequest,
 )
 
-from urllib.parse import urlencode, urlparse, parse_qsl, urlunparse
+logger = logging.getLogger("gyc_api")
+if not logger.handlers:
+    logging.basicConfig(level=logging.INFO)
+
+from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
+
+_bearer_scheme = HTTPBearer(auto_error=False)
+
+
+async def get_current_user(
+    request: Request,
+    credentials: Optional[HTTPAuthorizationCredentials] = Depends(_bearer_scheme),
+) -> dict:
+    token = request.cookies.get("gyc_access_token")
+    if not token and credentials and credentials.credentials:
+        token = credentials.credentials
+
+    if not token:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Not authenticated.",
+        )
+
+    payload = decode_access_token(token)
+    if not payload or not payload.get("sub"):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid or expired session token.",
+        )
+
+    raw_role = (payload.get("role") or "").strip().upper()
+    payload["raw_role"] = raw_role
+    if raw_role in {"SUPER_ADMIN", "SUPERADMIN", "ADMIN"}:
+        payload["role"] = "ADMIN"
+    elif raw_role in {"BRAND", "BRAND_ADMIN"}:
+        payload["role"] = "BRAND"
+    elif raw_role in {"CREATOR", "INFLUENCER"}:
+        payload["role"] = "CREATOR"
+    else:
+        payload["role"] = raw_role
+
+    return payload
+
+
+def _extract_user_row(row, keys):
+    if not row:
+        return None
+    if isinstance(row, dict):
+        return row
+    return dict(zip(keys, row))
+
+
+def _is_user_active(val) -> bool:
+    if isinstance(val, (bytes, bytearray)):
+        return val == b"\x01"
+    return bool(val)
 
 
 @asynccontextmanager
@@ -110,6 +170,7 @@ SECRET_KEY = os.getenv("JWT_SECRET_KEY", "your-fallback-super-secure-secret-key-
 ALGORITHM = "HS256"
 ACCESS_TOKEN_EXPIRE_MINUTES = 60 * 24  # 24 hours
 
+
 # --- 1. Health & Heartbeat ---
 @app.get("/api/v1/health", tags=["System"])
 async def health_check():
@@ -128,15 +189,25 @@ async def list_brands():
         rows = await cursor.fetchall()
     return rows
 
+
 # --- Brands Creation Endpoint ---
 @app.post("/api/v1/admin/brands", tags=["Admin Operations"])
-async def create_admin_brand(payload: BrandCreateRequest):
+async def create_admin_brand(
+    payload: BrandCreateRequest,
+    current_user: dict = Depends(get_current_user),
+):
     """Creates a new partner brand in the brands table."""
+    if (current_user.get("role") or "").upper() != "ADMIN":
+        raise HTTPException(status_code=403, detail="Only Super Admins can create brands.")
+
     clean_name = (payload.name or "").strip()
     if not clean_name:
         raise HTTPException(status_code=400, detail="Brand name is required.")
 
     clean_website = (payload.website_url or "").strip() or None
+    if clean_website and not clean_website.startswith(("https://", "http://")):
+        raise HTTPException(status_code=400, detail="Website URL must start with https:// or http://.")
+
     new_brand_id = str(uuid.uuid4())
 
     async with get_db_cursor() as cursor:
@@ -190,9 +261,16 @@ async def get_dashboard_metrics():
 # --- 3. Influencer Management & Roster ---
 @app.get("/api/v1/influencers", tags=["Influencers"])
 async def list_influencers(
-    filter_status: str = Query(default="ALL", description="Filter: ALL, ACTIVE, BLACKLISTED")
+    filter_status: str = Query(default="ALL", description="Filter: ALL, ACTIVE, BLACKLISTED"),
+    current_user: dict = Depends(get_current_user),
 ):
     """Fetches talent roster along with their attributed sales and commission balances."""
+    role = (current_user.get("role") or "").upper()
+    if role not in ("ADMIN", "BRAND", "BRAND_ADMIN"):
+        raise HTTPException(status_code=403, detail="Not authorized to view influencer roster.")
+
+    clean_filter = (filter_status or "ALL").strip().upper()
+
     query = """
         SELECT 
             i.id,
@@ -212,9 +290,9 @@ async def list_influencers(
         LEFT JOIN commission_ledger cl ON o.id = cl.order_id
     """
     params = []
-    if filter_status == "BLACKLISTED":
+    if clean_filter == "BLACKLISTED":
         query += " WHERE i.is_blacklisted = 1"
-    elif filter_status == "ACTIVE":
+    elif clean_filter == "ACTIVE":
         query += " WHERE i.is_blacklisted = 0"
 
     query += " GROUP BY i.id ORDER BY total_sales_attributed DESC;"
@@ -223,23 +301,44 @@ async def list_influencers(
         await cursor.execute(query, tuple(params))
         rows = await cursor.fetchall()
 
-    return [
-        {
+    results = []
+    for row in rows:
+        item = {
             **dict(row),
             "total_sales_attributed": float(row["total_sales_attributed"]),
-            "payable_commission": float(row["payable_commission"])
+            "payable_commission": float(row["payable_commission"]),
         }
-        for row in rows
-    ]
+        if role != "ADMIN":
+            item.pop("email", None)
+            item.pop("phone_number", None)
+            item.pop("blacklist_reason", None)
+        results.append(item)
+
+    return results
 
 
 @app.post("/api/v1/influencers/{influencer_id}/blacklist", tags=["Influencers"])
 async def blacklist_influencer(
     influencer_id: str,
     payload: InfluencerBlacklistRequest,
-    actor_id: str = Query(default="admin_sys_01", description="Super Admin ID performing action")
+    current_user: dict = Depends(get_current_user),
 ):
     """Restricts an influencer, updates blacklist registry, and writes to audit logs."""
+    if (current_user.get("role") or "").upper() != "ADMIN":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Only Super Admins can blacklist influencers.",
+        )
+
+    clean_reason = (payload.reason or "").strip()
+    if not clean_reason:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Blacklist reason is required.",
+        )
+
+    actor_id = current_user["user_id"]
+
     async with get_db_cursor() as cursor:
         await cursor.execute("SELECT id, name, is_blacklisted FROM influencers WHERE id = %s", (influencer_id,))
         influencer = await cursor.fetchone()
@@ -253,26 +352,25 @@ async def blacklist_influencer(
             SET is_blacklisted = 1, blacklist_reason = %s, blacklisted_by = %s 
             WHERE id = %s
             """,
-            (payload.reason, actor_id, influencer_id)
+            (clean_reason, actor_id, influencer_id),
         )
 
-        # Log action to audit trail
+        # Log action to audit trail with valid JSON serialization
         audit_id = str(uuid.uuid4())
         await cursor.execute(
             """
             INSERT INTO audit_logs (id, actor_id, actor_role, action_type, target_entity, target_id, metadata_json)
             VALUES (%s, %s, 'SUPER_ADMIN', 'BLACKLIST_INFLUENCER', 'influencers', %s, %s)
             """,
-            (audit_id, actor_id, influencer_id, f'{{"reason": "{payload.reason}"}}')
+            (audit_id, actor_id, influencer_id, json.dumps({"reason": clean_reason})),
         )
 
     return {
         "status": "SUCCESS",
         "influencer_id": influencer_id,
         "is_blacklisted": True,
-        "reason": payload.reason
+        "reason": clean_reason,
     }
-
 
 # --- 4. Order Ingestion & Commission Lifecycles ---
 # @app.post("/api/v1/orders/ingest", status_code=status.HTTP_201_CREATED, tags=["Orders"])
@@ -317,8 +415,16 @@ async def update_order_status(
 
 
 @app.get("/api/v1/orders/recent", tags=["Admin Operations"])
-async def get_recent_agency_orders():
+async def get_recent_agency_orders(
+    current_user: dict = Depends(get_current_user),
+):
     """Returns the latest 15 orders across all creators for agency oversight and fulfillment."""
+    if (current_user.get("role") or "").upper() != "ADMIN":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Only Super Admins can view recent agency orders.",
+        )
+
     async with get_db_cursor() as cursor:
         await cursor.execute(
             """
@@ -346,14 +452,24 @@ async def get_recent_agency_orders():
                 **dict(row),
                 "order_amount": float(row["order_amount"]),
                 "commission_amount": float(row["commission_amount"]),
-                "placed_at": str(row["placed_at"])
+                "placed_at": str(row["placed_at"]),
             }
             for row in orders
         ]
 
 @app.get("/api/v1/admin/creators/{influencer_id}/brand-breakdown", tags=["Admin Operations"])
-async def get_creator_brand_breakdown(influencer_id: str):
+async def get_creator_brand_breakdown(
+    influencer_id: str,
+    current_user: dict = Depends(get_current_user),
+):
     """Returns brand-by-brand orders, attributed GMV, and commission totals for a specific creator."""
+    role = (current_user.get("role") or "").upper()
+    if role != "ADMIN":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Only Super Admins can view creator brand breakdowns.",
+        )
+
     async with get_db_cursor() as cursor:
         await cursor.execute(
             """
@@ -371,7 +487,7 @@ async def get_creator_brand_breakdown(influencer_id: str):
             GROUP BY b.id, b.name
             ORDER BY attributed_gmv DESC;
             """,
-            (influencer_id,)
+            (influencer_id,),
         )
         rows = await cursor.fetchall()
         return [
@@ -387,8 +503,16 @@ async def get_creator_brand_breakdown(influencer_id: str):
         ]
 
 @app.get("/api/v1/admin/brands/summary", tags=["Admin Operations"])
-async def get_admin_brands_summary():
+async def get_admin_brands_summary(
+    current_user: dict = Depends(get_current_user),
+):
     """Returns all brands with active creator count, total orders, attributed GMV, and commission totals for Super Admin."""
+    if (current_user.get("role") or "").upper() != "ADMIN":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Only Super Admins can view the all-brands summary.",
+        )
+
     async with get_db_cursor() as cursor:
         await cursor.execute(
             """
@@ -432,8 +556,18 @@ async def get_admin_brands_summary():
         ]
     
 @app.get("/api/v1/admin/brands/{brand_id}/creators", tags=["Admin Operations"])
-async def get_brand_creators_breakdown(brand_id: str):
+async def get_brand_creators_breakdown(
+    brand_id: str,
+    current_user: dict = Depends(get_current_user),
+):
     """Returns all creators who have attributed orders OR approved UGC deliverables for a specific brand."""
+    role = (current_user.get("role") or "").upper()
+    if role != "ADMIN":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Only Super Admins can view brand creator breakdowns.",
+        )
+
     async with get_db_cursor() as cursor:
         await cursor.execute(
             """
@@ -441,21 +575,32 @@ async def get_brand_creators_breakdown(brand_id: str):
                 i.id AS influencer_id,
                 i.name AS creator_name,
                 i.email AS creator_email,
-                COUNT(DISTINCT o.id) AS total_orders,
-                COALESCE(SUM(o.order_amount), 0) AS attributed_gmv,
-                COALESCE(SUM(cl.commission_amount), 0) AS payable_commission,
-                COUNT(DISTINCT uv.id) AS approved_deliverables
+                COALESCE(ord.total_orders, 0) AS total_orders,
+                COALESCE(ord.attributed_gmv, 0) AS attributed_gmv,
+                COALESCE(ord.payable_commission, 0) AS payable_commission,
+                COALESCE(ugc.approved_deliverables, 0) AS approved_deliverables
             FROM influencers i
-            LEFT JOIN orders o 
-                ON i.id = o.influencer_id AND o.brand_id = %s
-            LEFT JOIN commission_ledger cl 
-                ON o.id = cl.order_id
-            LEFT JOIN ugc_videos uv 
-                ON i.id = uv.influencer_id AND uv.review_status = 'APPROVED'
-            LEFT JOIN brand_deals bd 
-                ON uv.brand_deal_id = bd.id AND bd.brand_id = %s
-            WHERE o.id IS NOT NULL OR bd.id IS NOT NULL
-            GROUP BY i.id, i.name, i.email
+            LEFT JOIN (
+                SELECT 
+                    o.influencer_id,
+                    COUNT(DISTINCT o.id) AS total_orders,
+                    COALESCE(SUM(o.order_amount), 0) AS attributed_gmv,
+                    COALESCE(SUM(cl.commission_amount), 0) AS payable_commission
+                FROM orders o
+                LEFT JOIN commission_ledger cl ON o.id = cl.order_id
+                WHERE o.brand_id = %s
+                GROUP BY o.influencer_id
+            ) ord ON i.id = ord.influencer_id
+            LEFT JOIN (
+                SELECT 
+                    uv.influencer_id,
+                    COUNT(DISTINCT uv.id) AS approved_deliverables
+                FROM ugc_videos uv
+                JOIN brand_deals bd ON uv.brand_deal_id = bd.id
+                WHERE bd.brand_id = %s AND uv.review_status = 'APPROVED'
+                GROUP BY uv.influencer_id
+            ) ugc ON i.id = ugc.influencer_id
+            WHERE ord.influencer_id IS NOT NULL OR ugc.influencer_id IS NOT NULL
             ORDER BY attributed_gmv DESC, approved_deliverables DESC, i.name ASC;
             """,
             (brand_id, brand_id),
@@ -476,10 +621,21 @@ async def get_brand_creators_breakdown(brand_id: str):
     
 # --- 5. Creator Portal Endpoints ---
 @app.patch("/api/v1/creators/{influencer_id}/dossier", tags=["Creator Portal"])
-async def update_creator_dossier(influencer_id: str, payload: CreatorDossierUpdate):
+async def update_creator_dossier(
+    influencer_id: str,
+    payload: CreatorDossierUpdate,
+    current_user: dict = Depends(get_current_user),
+):
     """Updates a creator's email and phone number across both influencers and users tables."""
-    new_email = payload.email.strip().lower()
-    new_phone = payload.phone_number.strip()
+    role = (current_user.get("role") or "").upper()
+    if role == "CREATOR":
+        if current_user.get("influencer_id") != influencer_id:
+            raise HTTPException(status_code=403, detail="You can only update your own dossier.")
+    elif role != "ADMIN":
+        raise HTTPException(status_code=403, detail="Not authorized to update creator dossier.")
+
+    new_email = (payload.email or "").strip().lower()
+    new_phone = (payload.phone_number or "").strip()
 
     if not new_email or "@" not in new_email or "." not in new_email.split("@")[-1]:
         raise HTTPException(status_code=400, detail="Please enter a valid email address.")
@@ -490,7 +646,7 @@ async def update_creator_dossier(influencer_id: str, payload: CreatorDossierUpda
         # 1. Verify creator exists
         await cursor.execute(
             "SELECT id, name, email, phone_number FROM influencers WHERE id = %s",
-            (influencer_id,)
+            (influencer_id,),
         )
         creator = await cursor.fetchone()
         if not creator:
@@ -499,14 +655,14 @@ async def update_creator_dossier(influencer_id: str, payload: CreatorDossierUpda
         # 2. Prevent duplicate email conflicts across influencers and users
         await cursor.execute(
             "SELECT id FROM influencers WHERE email = %s AND id != %s",
-            (new_email, influencer_id)
+            (new_email, influencer_id),
         )
         if await cursor.fetchone():
             raise HTTPException(status_code=409, detail="This email is already registered to another creator.")
 
         await cursor.execute(
             "SELECT id FROM users WHERE email = %s AND (influencer_id IS NULL OR influencer_id != %s)",
-            (new_email, influencer_id)
+            (new_email, influencer_id),
         )
         if await cursor.fetchone():
             raise HTTPException(status_code=409, detail="This email is already in use by another account.")
@@ -514,33 +670,49 @@ async def update_creator_dossier(influencer_id: str, payload: CreatorDossierUpda
         # 3. Update both tables atomically so login email and dossier email stay in sync
         await cursor.execute(
             "UPDATE influencers SET email = %s, phone_number = %s WHERE id = %s",
-            (new_email, new_phone, influencer_id)
+            (new_email, new_phone, influencer_id),
         )
         await cursor.execute(
             "UPDATE users SET email = %s WHERE influencer_id = %s",
-            (new_email, influencer_id)
+            (new_email, influencer_id),
         )
 
         # 4. Return updated creator record
         await cursor.execute(
             "SELECT id, name, email, phone_number, registration_fee_status, is_blacklisted FROM influencers WHERE id = %s",
-            (influencer_id,)
+            (influencer_id,),
         )
         updated_creator = await cursor.fetchone()
 
     return {
         "message": "Dossier updated successfully.",
-        "creator": dict(updated_creator)
+        "creator": dict(updated_creator),
     }
 
 @app.get("/api/v1/creators/{influencer_id}/dashboard", tags=["Creator Portal"])
-async def get_creator_dashboard(influencer_id: str):
+async def get_creator_dashboard(
+    influencer_id: str,
+    current_user: dict = Depends(get_current_user),
+):
     """Returns private earnings, attributed sales, and active campaigns for a specific creator."""
+    role = (current_user.get("role") or "").upper()
+    if role == "CREATOR":
+        if current_user.get("influencer_id") != influencer_id:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="You can only view your own creator dashboard.",
+            )
+    elif role != "ADMIN":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Not authorized to view creator dashboard.",
+        )
+
     async with get_db_cursor() as cursor:
         # 1. Verify creator exists
         await cursor.execute(
             "SELECT id, name, email, phone_number, registration_fee_status, is_blacklisted FROM influencers WHERE id = %s",
-            (influencer_id,)
+            (influencer_id,),
         )
         creator = await cursor.fetchone()
         if not creator:
@@ -558,7 +730,7 @@ async def get_creator_dashboard(influencer_id: str):
             LEFT JOIN commission_ledger cl ON o.id = cl.order_id
             WHERE o.influencer_id = %s AND o.order_status != 'CANCELLED';
             """,
-            (influencer_id,)
+            (influencer_id,),
         )
         earnings = await cursor.fetchone()
 
@@ -583,7 +755,6 @@ async def get_creator_dashboard(influencer_id: str):
         )
         campaigns = await cursor.fetchall()
 
-        # 4. Recent attributed orders with clearance dates & brand cooling-off window
         # 4. Recent attributed orders with clearance calculations
         await cursor.execute(
             """
@@ -606,7 +777,7 @@ async def get_creator_dashboard(influencer_id: str):
             ORDER BY o.placed_at DESC
             LIMIT 15;
             """,
-            (influencer_id,)
+            (influencer_id,),
         )
         recent_orders = await cursor.fetchall()
 
@@ -616,13 +787,13 @@ async def get_creator_dashboard(influencer_id: str):
             "total_sales": float(earnings["total_sales"]),
             "payable_commission": float(earnings["payable_commission"]),
             "pending_commission": float(earnings["pending_commission"]),
-            "paid_commission": float(earnings["paid_commission"])
+            "paid_commission": float(earnings["paid_commission"]),
         },
         "campaigns": [
             {
                 **dict(c),
                 "participation_fee": float(c["participation_fee"]),
-                "commission_percentage": float(c["commission_percentage"])
+                "commission_percentage": float(c["commission_percentage"]),
             }
             for c in campaigns
         ],
@@ -637,7 +808,7 @@ async def get_creator_dashboard(influencer_id: str):
                 "payout_timestamp": str(ord.get("payout_timestamp")) if ord.get("payout_timestamp") else None,
             }
             for ord in recent_orders
-        ]
+        ],
     }
 
 
@@ -645,71 +816,87 @@ async def get_creator_dashboard(influencer_id: str):
 async def process_creator_payout(
     influencer_id: str,
     payload: Dict[str, Any],
-    actor_id: str = Query(default="admin_sys_01"),
-    actor_role: str = Query(default="SUPER_ADMIN")
+    current_user: dict = Depends(get_current_user),
 ):
     """
     Executes a payout disbursement for a creator, converting all PAYABLE commissions to PAID.
     Expects payload: {"payout_reference": "UTR-XXXXX" or "PAYOUT-XXXXX"}
     """
-    payout_ref = payload.get("payout_reference")
-    if not payout_ref or not str(payout_ref).strip():
-        # Auto-generate a clean timestamped reference if none provided
-        payout_ref = f"PAYOUT-{uuid.uuid4().hex[:8].upper()}"
+    if (current_user.get("role") or "").upper() != "ADMIN":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Only Super Admins can process creator payouts.",
+        )
+
+    raw_ref = str(payload.get("payout_reference") or "").strip()
+    payout_ref = raw_ref[:64] if raw_ref else f"PAYOUT-{uuid.uuid4().hex[:8].upper()}"
 
     try:
         result = await disburse_creator_payout(
             influencer_id=influencer_id,
             payout_reference=payout_ref,
-            actor_id=actor_id,
-            actor_role=actor_role
+            actor_id=current_user["user_id"],
+            actor_role="SUPER_ADMIN",
         )
         return result
     except Exception as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
-
+    
 # ============================================================================
 # 5b. UGC Deliverables & Campaign Review Endpoints
 # ============================================================================
 
 @app.get("/api/v1/ugc/stream", tags=["UGC Review"])
-async def get_ugc_submissions(influencer_id: Optional[str] = None):
+async def get_ugc_submissions(
+    influencer_id: Optional[str] = None,
+    current_user: dict = Depends(get_current_user),
+):
     """
-    Retrieves UGC deliverable submissions.
-    Strictly isolated: If influencer_id is provided, returns ONLY that creator's submissions.
+    Retrieves UGC deliverable submissions isolated by caller role:
+    - CREATOR: strictly their own submissions (ignores query param).
+    - BRAND / BRAND_ADMIN: strictly submissions for their brand_id (optional influencer_id filter).
+    - ADMIN: all submissions (optional influencer_id filter).
     """
+    role = (current_user.get("role") or "").upper()
+    effective_influencer_id: Optional[str] = None
+    effective_brand_id: Optional[str] = None
+
+    if role == "CREATOR":
+        effective_influencer_id = current_user.get("influencer_id")
+        if not effective_influencer_id:
+            raise HTTPException(status_code=403, detail="Creator profile not linked.")
+    elif role in ("BRAND", "BRAND_ADMIN"):
+        effective_brand_id = current_user.get("brand_id")
+        if not effective_brand_id:
+            raise HTTPException(status_code=403, detail="Brand profile not linked.")
+        effective_influencer_id = influencer_id
+    elif role == "ADMIN":
+        effective_influencer_id = influencer_id
+    else:
+        raise HTTPException(status_code=403, detail="Not authorized to view UGC stream.")
+
     async with get_db_cursor() as cursor:
-        if influencer_id:
-            await cursor.execute(
-                """
-                SELECT u.id, u.brand_deal_id, u.influencer_id, u.video_url, u.caption_copy,
-                       u.review_status, u.admin_feedback, u.submitted_at, u.reviewed_at,
-                       b.title AS campaign_title, COALESCE(b.participation_fee, 0.00) AS participation_fee, 
-                       br.name AS brand_name, i.name AS influencer_name
-                FROM ugc_videos u
-                JOIN brand_deals b ON u.brand_deal_id = b.id
-                JOIN brands br ON b.brand_id = br.id
-                JOIN influencers i ON u.influencer_id = i.id
-                WHERE u.influencer_id = %s
-                ORDER BY u.submitted_at DESC;
-                """,
-                (influencer_id,)
-            )
-        else:
-            # Admin only stream
-            await cursor.execute(
-                """
-                SELECT u.id, u.brand_deal_id, u.influencer_id, u.video_url, u.caption_copy,
-                       u.review_status, u.admin_feedback, u.submitted_at, u.reviewed_at,
-                       b.title AS campaign_title, COALESCE(b.participation_fee, 0.00) AS participation_fee, 
-                       br.name AS brand_name, i.name AS influencer_name
-                FROM ugc_videos u
-                JOIN brand_deals b ON u.brand_deal_id = b.id
-                JOIN brands br ON b.brand_id = br.id
-                JOIN influencers i ON u.influencer_id = i.id
-                ORDER BY u.submitted_at DESC;
-                """
-            )
+        await cursor.execute(
+            """
+            SELECT u.id, u.brand_deal_id, u.influencer_id, u.video_url, u.caption_copy,
+                   u.review_status, u.admin_feedback, u.submitted_at, u.reviewed_at,
+                   b.title AS campaign_title, COALESCE(b.participation_fee, 0.00) AS participation_fee, 
+                   br.name AS brand_name, i.name AS influencer_name
+            FROM ugc_videos u
+            JOIN brand_deals b ON u.brand_deal_id = b.id
+            JOIN brands br ON b.brand_id = br.id
+            JOIN influencers i ON u.influencer_id = i.id
+            WHERE (%s IS NULL OR u.influencer_id = %s)
+              AND (%s IS NULL OR b.brand_id = %s)
+            ORDER BY u.submitted_at DESC;
+            """,
+            (
+                effective_influencer_id,
+                effective_influencer_id,
+                effective_brand_id,
+                effective_brand_id,
+            ),
+        )
         rows = await cursor.fetchall()
 
     return [
@@ -717,31 +904,44 @@ async def get_ugc_submissions(influencer_id: Optional[str] = None):
             **dict(r),
             "participation_fee": float(r["participation_fee"]),
             "submitted_at": str(r["submitted_at"]) if r["submitted_at"] else None,
-            "reviewed_at": str(r["reviewed_at"]) if r["reviewed_at"] else None
+            "reviewed_at": str(r["reviewed_at"]) if r["reviewed_at"] else None,
         }
         for r in rows
     ]
 
 # Payment Checking for the creator to submit the pitch for the campaign
 @app.post("/api/v1/ugc/create-payment-order", tags=["UGC Review"])
-async def create_ugc_payment_order(payload: Dict[str, Any]):
+async def create_ugc_payment_order(
+    payload: Dict[str, Any],
+    current_user: dict = Depends(get_current_user),
+):
     """
     Creates a Razorpay Test/Live order using the exact `participation_fee`
     configured by the Super Admin on `brand_deals`.
     """
-    influencer_id = (payload.get("influencer_id") or "").strip()
+    role = (current_user.get("role") or "").upper()
+    if role == "CREATOR":
+        influencer_id = (current_user.get("influencer_id") or "").strip()
+    elif role == "ADMIN":
+        influencer_id = (payload.get("influencer_id") or "").strip()
+    else:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Only creators can create campaign payment orders.",
+        )
+
     brand_deal_id = (payload.get("brand_deal_id") or "").strip()
 
     if not influencer_id or not brand_deal_id:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail="influencer_id and brand_deal_id are required."
+            detail="influencer_id and brand_deal_id are required.",
         )
 
     async with get_db_cursor() as cursor:
         await cursor.execute(
             "SELECT id, title, participation_fee FROM brand_deals WHERE id = %s LIMIT 1",
-            (brand_deal_id,)
+            (brand_deal_id,),
         )
         raw_deal = await cursor.fetchone()
         deal = _row_to_dict(raw_deal, ["id", "title", "participation_fee"])
@@ -760,17 +960,17 @@ async def create_ugc_payment_order(payload: Dict[str, Any]):
             WHERE brand_deal_id = %s AND influencer_id = %s AND status = 'PAID'
             LIMIT 1
             """,
-            (brand_deal_id, influencer_id)
+            (brand_deal_id, influencer_id),
         )
         existing_paid = _row_to_dict(
             await cursor.fetchone(),
-            ["razorpay_order_id", "razorpay_payment_id", "razorpay_signature"]
+            ["razorpay_order_id", "razorpay_payment_id", "razorpay_signature"],
         )
         if existing_paid:
             return {
                 "already_paid": True,
                 "amount": fee,
-                **existing_paid
+                **existing_paid,
             }
 
         rzp_key_id = os.getenv("RAZORPAY_KEY_ID", "").strip()
@@ -778,7 +978,7 @@ async def create_ugc_payment_order(payload: Dict[str, Any]):
         if not rzp_key_id or not rzp_key_secret:
             raise HTTPException(
                 status_code=500,
-                detail="Razorpay test keys are not configured on the server."
+                detail="Razorpay keys are not configured on the server.",
             )
 
         amount_paise = int(round(fee * 100))
@@ -794,15 +994,15 @@ async def create_ugc_payment_order(payload: Dict[str, Any]):
                     "receipt": receipt_id,
                     "notes": {
                         "brand_deal_id": brand_deal_id,
-                        "influencer_id": influencer_id
-                    }
-                }
+                        "influencer_id": influencer_id,
+                    },
+                },
             )
 
         if rzp_resp.status_code >= 400:
             raise HTTPException(
                 status_code=502,
-                detail=f"Razorpay order creation failed: {rzp_resp.text}"
+                detail="Payment gateway order creation failed. Please try again.",
             )
 
         rzp_order = rzp_resp.json()
@@ -815,7 +1015,7 @@ async def create_ugc_payment_order(payload: Dict[str, Any]):
                 (id, brand_deal_id, influencer_id, razorpay_order_id, amount, currency, status)
             VALUES (%s, %s, %s, %s, %s, 'INR', 'PENDING')
             """,
-            (payment_row_id, brand_deal_id, influencer_id, order_id, fee)
+            (payment_row_id, brand_deal_id, influencer_id, order_id, fee),
         )
         conn = getattr(cursor, "connection", None)
         if conn and hasattr(conn, "commit"):
@@ -830,37 +1030,56 @@ async def create_ugc_payment_order(payload: Dict[str, Any]):
         "amount": amount_paise,
         "display_amount": fee,
         "currency": "INR",
-        "deal_title": deal.get("title") or "Campaign Participation Fee"
+        "deal_title": deal.get("title") or "Campaign Participation Fee",
     }
 
 
 @app.post("/api/v1/ugc/submit", tags=["UGC Review"])
-async def submit_ugc(payload: Dict[str, Any]):
+async def submit_ugc(
+    payload: Dict[str, Any],
+    current_user: dict = Depends(get_current_user),
+):
     """
     Submits a UGC video draft/link for a campaign.
     Enforces Razorpay participation fee verification if `participation_fee > 0`.
     """
-    influencer_id = payload.get("influencer_id")
-    brand_deal_id = payload.get("brand_deal_id")
-    video_url = payload.get("video_url")
-    caption_copy = payload.get("caption_copy")
+    role = (current_user.get("role") or "").upper()
+    if role == "CREATOR":
+        influencer_id = (current_user.get("influencer_id") or "").strip()
+    elif role == "ADMIN":
+        influencer_id = (payload.get("influencer_id") or "").strip()
+    else:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Only creators can submit UGC deliverables.",
+        )
+
+    brand_deal_id = (payload.get("brand_deal_id") or "").strip()
+    video_url = (payload.get("video_url") or "").strip()
+    caption_copy = (payload.get("caption_copy") or "").strip() or None
 
     if not influencer_id or not brand_deal_id or not video_url:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Missing required fields: influencer_id, brand_deal_id, and video_url are required."
+            detail="Missing required fields: brand_deal_id and video_url are required.",
+        )
+
+    if not video_url.startswith(("https://", "http://")):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Video URL must start with https:// or http://.",
         )
 
     async with get_db_cursor() as cursor:
         await cursor.execute(
-            "SELECT id, participation_fee FROM brand_deals WHERE id = %s LIMIT 1;",
-            (brand_deal_id,)
+            "SELECT id, participation_fee FROM brand_deals WHERE id = %s AND COALESCE(status, 'ACTIVE') = 'ACTIVE' LIMIT 1;",
+            (brand_deal_id,),
         )
         deal = _row_to_dict(await cursor.fetchone(), ["id", "participation_fee"])
         if not deal:
             raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="Unauthorized: You can only submit deliverables for campaigns assigned to you."
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Active campaign not found.",
             )
 
         required_fee = float(deal.get("participation_fee") or 0)
@@ -872,103 +1091,216 @@ async def submit_ugc(payload: Dict[str, Any]):
             if not rzp_order_id or not rzp_payment_id or not rzp_signature:
                 raise HTTPException(
                     status_code=status.HTTP_402_PAYMENT_REQUIRED,
-                    detail=f"Participation fee of ₹{required_fee:.2f} must be paid before submitting your pitch."
+                    detail=f"Participation fee of ₹{required_fee:.2f} must be paid before submitting your pitch.",
                 )
 
             rzp_key_secret = os.getenv("RAZORPAY_KEY_SECRET", "").strip()
+            if not rzp_key_secret:
+                raise HTTPException(
+                    status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                    detail="Payment verification is not configured on the server.",
+                )
+
             expected_sig = hmac.new(
                 rzp_key_secret.encode("utf-8"),
                 f"{rzp_order_id}|{rzp_payment_id}".encode("utf-8"),
-                hashlib.sha256
+                hashlib.sha256,
             ).hexdigest()
 
             if not hmac.compare_digest(expected_sig, rzp_signature):
                 raise HTTPException(
                     status_code=status.HTTP_400_BAD_REQUEST,
-                    detail="Invalid Razorpay payment signature."
+                    detail="Invalid Razorpay payment signature.",
                 )
 
+            # Verify the order record exists for this exact creator, deal, and fee amount
             await cursor.execute(
                 """
-                UPDATE deal_application_payments
-                SET status = 'PAID',
-                    razorpay_payment_id = %s,
-                    razorpay_signature = %s,
-                    paid_at = CURRENT_TIMESTAMP
+                SELECT id, amount, status
+                FROM deal_application_payments
                 WHERE razorpay_order_id = %s
                   AND brand_deal_id = %s
                   AND influencer_id = %s
+                LIMIT 1
                 """,
-                (rzp_payment_id, rzp_signature, rzp_order_id, brand_deal_id, influencer_id)
+                (rzp_order_id, brand_deal_id, influencer_id),
             )
-            conn = getattr(cursor, "connection", None)
-            if conn and hasattr(conn, "commit"):
-                commit_res = conn.commit()
-                if hasattr(commit_res, "__await__"):
-                    await commit_res
+            payment_row = _row_to_dict(await cursor.fetchone(), ["id", "amount", "status"])
+            if not payment_row or float(payment_row.get("amount") or 0) < required_fee:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="Payment order does not match this campaign or creator.",
+                )
+
+            if payment_row.get("status") != "PAID":
+                await cursor.execute(
+                    """
+                    UPDATE deal_application_payments
+                    SET status = 'PAID',
+                        razorpay_payment_id = %s,
+                        razorpay_signature = %s,
+                        paid_at = CURRENT_TIMESTAMP
+                    WHERE id = %s
+                    """,
+                    (rzp_payment_id, rzp_signature, payment_row["id"]),
+                )
+                conn = getattr(cursor, "connection", None)
+                if conn and hasattr(conn, "commit"):
+                    commit_res = conn.commit()
+                    if hasattr(commit_res, "__await__"):
+                        await commit_res
 
     try:
         result = await submit_ugc_deliverable(
             influencer_id=influencer_id,
             brand_deal_id=brand_deal_id,
-            video_url=video_url.strip(),
-            caption_copy=caption_copy.strip() if caption_copy else None
+            video_url=video_url,
+            caption_copy=caption_copy,
         )
         return result
     except LookupError as le:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(le))
     except Exception as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
-
+    
 @app.patch("/api/v1/ugc/{ugc_id}/review", tags=["UGC Review"])
 async def review_ugc(
     ugc_id: str,
     payload: Dict[str, Any],
-    actor_id: str = Query(default="admin_sys_01"),
-    actor_role: str = Query(default="SUPER_ADMIN")
+    current_user: dict = Depends(get_current_user),
 ):
     """
-    Admin review of a UGC deliverable:
+    Admin or owning Brand Admin review of a UGC deliverable:
     Expected JSON:
     {
         "review_status": "APPROVED" | "REVISION_REQUESTED" | "REJECTED",
         "admin_feedback": "Looks great!" (optional)
     }
     """
-    review_status = payload.get("review_status")
-    admin_feedback = payload.get("admin_feedback")
+    role = (current_user.get("role") or "").upper()
+    if role not in ("ADMIN", "BRAND", "BRAND_ADMIN"):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Only Super Admins or Brand Admins can review UGC deliverables.",
+        )
 
-    if not review_status:
+    clean_status = (payload.get("review_status") or "").strip().upper()
+    if not clean_status:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Field 'review_status' is required."
+            detail="Field 'review_status' is required.",
         )
+
+    admin_feedback = (payload.get("admin_feedback") or "").strip() or None
+
+    # Tenant isolation: ensure Brand Admins can only review UGC for their own brand
+    if role in ("BRAND", "BRAND_ADMIN"):
+        caller_brand_id = current_user.get("brand_id")
+        if not caller_brand_id:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Brand profile not linked.")
+
+        async with get_db_cursor() as cursor:
+            await cursor.execute(
+                """
+                SELECT bd.brand_id
+                FROM ugc_videos uv
+                JOIN brand_deals bd ON uv.brand_deal_id = bd.id
+                WHERE uv.id = %s
+                LIMIT 1;
+                """,
+                (ugc_id,),
+            )
+            row = await cursor.fetchone()
+            if not row:
+                raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="UGC deliverable not found.")
+            if row["brand_id"] != caller_brand_id:
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="You can only review UGC deliverables for your own brand.",
+                )
+
+    actor_role_label = "SUPER_ADMIN" if role == "ADMIN" else "BRAND_ADMIN"
 
     try:
         result = await review_ugc_deliverable(
             ugc_id=ugc_id,
-            review_status=review_status,
+            review_status=clean_status,
             admin_feedback=admin_feedback,
-            actor_id=actor_id,
-            actor_role=actor_role
+            actor_id=current_user["user_id"],
+            actor_role=actor_role_label,
         )
         return result
     except LookupError as le:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(le))
     except ValueError as ve:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(ve))
-    except Exception as exc:
+    except Exception:
         import traceback
         traceback.print_exc()
-        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=str(exc))
-
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="An internal error occurred while reviewing the UGC deliverable.",
+        )
 
 # --- 6. Admin Campaign Creation Endpoint ---
 @app.post("/api/v1/campaigns", tags=["Admin Operations"])
-async def create_campaign(payload: Dict[str, Any]):
-    """Admin endpoint to launch a new campaign/brand deal."""
+async def create_campaign(
+    payload: Dict[str, Any],
+    current_user: dict = Depends(get_current_user),
+):
+    """Super Admin endpoint to launch a new campaign/brand deal."""
+    if (current_user.get("role") or "").upper() != "ADMIN":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Only Super Admins can launch new campaigns.",
+        )
+
+    brand_id = (payload.get("brand_id") or "").strip()
+    title = (payload.get("title") or "").strip()
+    description = (payload.get("description") or "").strip()
+
+    if not brand_id or not title:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Both brand_id and campaign title are required.",
+        )
+
+    if payload.get("commission_percentage") is None:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="commission_percentage is required.",
+        )
+
+    try:
+        participation_fee = Decimal(str(payload.get("participation_fee", "0.00")))
+        commission_percentage = Decimal(str(payload["commission_percentage"]))
+    except (InvalidOperation, ValueError, TypeError):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="participation_fee and commission_percentage must be valid numbers.",
+        )
+
+    if participation_fee < 0:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="participation_fee cannot be negative.",
+        )
+    if commission_percentage < 0 or commission_percentage > 100:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="commission_percentage must be between 0 and 100.",
+        )
+
     deal_id = str(uuid.uuid4())
     async with get_db_cursor() as cursor:
+        # Verify target brand exists before inserting
+        await cursor.execute("SELECT id FROM brands WHERE id = %s LIMIT 1;", (brand_id,))
+        if not await cursor.fetchone():
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Target brand not found.",
+            )
+
         await cursor.execute(
             """
             INSERT INTO brand_deals (
@@ -977,27 +1309,44 @@ async def create_campaign(payload: Dict[str, Any]):
             """,
             (
                 deal_id,
-                payload["brand_id"],
-                payload["title"],
-                payload.get("description", ""),
-                Decimal(str(payload.get("participation_fee", "0.00"))),
-                Decimal(str(payload["commission_percentage"]))
-            )
+                brand_id,
+                title,
+                description,
+                participation_fee,
+                commission_percentage,
+            ),
         )
-    return {"status": "SUCCESS", "deal_id": deal_id, "title": payload["title"]}
+
+    return {"status": "SUCCESS", "deal_id": deal_id, "title": title}
 
 # --- 7. Creators Analytics Endpoint ---
 @app.get("/api/v1/creators/{influencer_id}/analytics", tags=["Creator Portal"])
-async def get_creator_analytics(influencer_id: str):
+async def get_creator_analytics(
+    influencer_id: str,
+    current_user: dict = Depends(get_current_user),
+):
     """
     Returns aggregated lifetime performance, weekly GMV timeseries,
     top converting campaigns, and UGC review completion rates.
     """
+    role = (current_user.get("role") or "").upper()
+    if role == "CREATOR":
+        if current_user.get("influencer_id") != influencer_id:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="You can only view your own creator analytics.",
+            )
+    elif role != "ADMIN":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Not authorized to view creator analytics.",
+        )
+
     async with get_db_cursor() as cursor:
         # 1. Verify creator exists
         await cursor.execute(
             "SELECT id, name, email FROM influencers WHERE id = %s",
-            (influencer_id,)
+            (influencer_id,),
         )
         creator = await cursor.fetchone()
         if not creator:
@@ -1019,7 +1368,7 @@ async def get_creator_analytics(influencer_id: str):
             LEFT JOIN commission_ledger cl ON o.id = cl.order_id
             WHERE o.influencer_id = %s;
             """,
-            (influencer_id,)
+            (influencer_id,),
         )
         kpis = await cursor.fetchone()
 
@@ -1040,7 +1389,7 @@ async def get_creator_analytics(influencer_id: str):
             GROUP BY DATE_FORMAT(o.placed_at, '%%x-W%%v')
             ORDER BY week_start_date ASC;
             """,
-            (influencer_id,)
+            (influencer_id,),
         )
         weekly_trends = await cursor.fetchall()
 
@@ -1064,7 +1413,7 @@ async def get_creator_analytics(influencer_id: str):
             ORDER BY total_sales_volume DESC
             LIMIT 5;
             """,
-            (influencer_id,)
+            (influencer_id,),
         )
         top_campaigns = await cursor.fetchall()
 
@@ -1084,7 +1433,7 @@ async def get_creator_analytics(influencer_id: str):
             FROM ugc_videos u
             WHERE u.influencer_id = %s;
             """,
-            (influencer_id,)
+            (influencer_id,),
         )
         ugc_metrics = await cursor.fetchone()
 
@@ -1128,10 +1477,8 @@ async def get_creator_analytics(influencer_id: str):
             "rejected_count": int(ugc_metrics["rejected_count"]),
             "pending_review_count": int(ugc_metrics["pending_review_count"]),
             "approval_rate_percentage": float(ugc_metrics["approval_rate_percentage"] or 0.0),
-        }
+        },
     }
-
-logger = logging.getLogger(__name__)
 
 # @app.get("/api/v1/campaigns/{campaign_id}/analytics", tags=["Campaign Analytics"])
 # @app.get("/api/v1/admin/campaigns/{campaign_id}/analytics", tags=["Campaign Analytics"])
@@ -1245,10 +1592,18 @@ logger = logging.getLogger(__name__)
       
 # --- Pending and Batch Endpoint ---
 @app.get("/api/v1/admin/payouts/pending-queue", tags=["Executive Suite - Payouts"])
-async def get_pending_payout_queue():
+async def get_pending_payout_queue(
+    current_user: dict = Depends(get_current_user),
+):
     """
     Returns all creators eligible for disbursement with pending payable commissions.
     """
+    if (current_user.get("role") or "").upper() != "ADMIN":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Only Super Admins can view the pending payout queue.",
+        )
+
     async with get_db_cursor() as cursor:
         await cursor.execute(
             """
@@ -1285,48 +1640,72 @@ async def get_pending_payout_queue():
                 "total_payable_amount": float(row["total_payable_amount"]),
             }
             for row in queue
-        ]
+        ],
     }
 
+
 @app.post("/api/v1/admin/payouts/batch-disburse", tags=["Executive Suite - Payouts"])
-async def disburse_batch_payouts(payload: BatchDisbursementRequest):
+async def disburse_batch_payouts(
+    payload: BatchDisbursementRequest,
+    current_user: dict = Depends(get_current_user),
+):
     """
     Atomically processes payouts for selected creators, marks entries PAID,
     records UTR batch details, and appends to audit logs.
     """
+    if (current_user.get("role") or "").upper() != "ADMIN":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Only Super Admins can process batch payouts.",
+        )
+
     if not payload.disbursements:
         raise HTTPException(status_code=400, detail="No creators supplied for payout.")
+
+    clean_batch_ref = (payload.batch_reference or "").strip()
+    if not clean_batch_ref:
+        raise HTTPException(status_code=400, detail="Batch reference / UTR is required.")
 
     async with get_db_cursor() as cursor:
         try:
             summary = await execute_batch_payout(
                 cursor=cursor,
-                admin_id=payload.admin_id or "admin-root",
-                batch_reference=payload.batch_reference.strip(),
+                admin_id=current_user["user_id"],
+                batch_reference=clean_batch_ref,
                 payment_mode=payload.payment_mode,
-                disbursements=[d.dict() for d in payload.disbursements],
-                admin_notes=payload.admin_notes
+                disbursements=[d.model_dump() if hasattr(d, "model_dump") else d.dict() for d in payload.disbursements],
+                admin_notes=(payload.admin_notes or "").strip() or None,
             )
             return summary
-        except Exception as exc:
-            raise HTTPException(status_code=500, detail=f"Payout batch settlement failed: {str(exc)}")
-
+        except ValueError as ve:
+            raise HTTPException(status_code=400, detail=str(ve))
+        except Exception:
+            logger.exception("Payout batch settlement failed")
+            raise HTTPException(status_code=500, detail="Payout batch settlement failed.")
+        
 # --- Login Endpoints ---
 from backend.security import verify_password, create_access_token
+
 
 @app.post("/api/v1/auth/login", response_model=LoginResponse)
 @limiter.limit("5/minute")
 async def login(request: Request, response: Response, payload: LoginRequest):
+    clean_email = (payload.email or "").strip().lower()
+    if not clean_email or not payload.password:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid email or password",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+
     async with get_db_cursor() as cursor:
-        # ... keep all your existing code below this untouched ...
         query = """
             SELECT id, email, password_hash, role, brand_id, influencer_id, is_active
             FROM users 
             WHERE email = %s
+            LIMIT 1
         """
-        # If your cursor executes asynchronously, keep await; if it's synchronous, cursor.execute(...)
-        # Check if cursor.execute in your other routes uses await (e.g., await cursor.execute(...))
-        res = cursor.execute(query, (payload.email,))
+        res = cursor.execute(query, (clean_email,))
         if hasattr(res, "__await__"):
             await res
             user = await cursor.fetchone()
@@ -1340,40 +1719,46 @@ async def login(request: Request, response: Response, payload: LoginRequest):
                 headers={"WWW-Authenticate": "Bearer"},
             )
 
-        if not verify_password(payload.password, user["password_hash"]):
-            raise HTTPException(
-                status_code=status.HTTP_401_UNAUTHORIZED,
-                detail="Invalid email or password",
-                headers={"WWW-Authenticate": "Bearer"},
-            )
+        # Check password_hash BEFORE verify_password so Google-only accounts don't crash
         if not user.get("password_hash"):
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,
                 detail="Password not set yet. Sign in with Google or click 'Forgot Password' to create one.",
             )
 
+        if not verify_password(payload.password, user["password_hash"]):
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Invalid email or password",
+                headers={"WWW-Authenticate": "Bearer"},
+            )
+
+        role_upper = (user["role"] or "").strip().upper()
+
         token = create_access_token(
             user_id=user["id"],
-            role=user["role"],
+            role=role_upper,
             brand_id=user["brand_id"],
-            influencer_id=user["influencer_id"]
+            influencer_id=user["influencer_id"],
         )
 
         redirect_map = {
             "SUPER_ADMIN": "/index.html?view=admin",
+            "ADMIN": "/index.html?view=admin",
             "BRAND_ADMIN": "/index.html?view=brand",
-            "CREATOR": "/index.html?view=creator"
+            "BRAND": "/index.html?view=brand",
+            "CREATOR": "/index.html?view=creator",
         }
-        redirect_url = redirect_map.get(user["role"], "/index.html")
+        redirect_url = redirect_map.get(role_upper, "/index.html")
 
         login_data = LoginResponse(
             access_token=token,
             token_type="bearer",
-            role=user["role"],
+            role=role_upper,
             user_id=user["id"],
             brand_id=user["brand_id"],
             influencer_id=user["influencer_id"],
-            redirect_url=redirect_url
+            redirect_url=redirect_url,
         )
         _set_auth_cookie(response, request, token)
         return login_data
@@ -1424,22 +1809,44 @@ async def get_current_user(request: Request) -> dict:
         )
 
     try:
-        # Uses the same SECRET_KEY and ALGORITHM as your create_access_token()
         payload = jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM])
         user_id = payload.get("sub") or payload.get("user_id")
         if not user_id:
             raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid token payload")
-        return {
-            "user_id": user_id,
-            "role": payload.get("role"),
-            "brand_id": payload.get("brand_id"),
-            "influencer_id": payload.get("influencer_id"),
-        }
     except Exception:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Session expired or invalid",
         )
+
+    # Verify user is still active in DB and fetch fresh role/tenant IDs
+    async with get_db_cursor() as cursor:
+        res = cursor.execute(
+            "SELECT id, role, brand_id, influencer_id, is_active FROM users WHERE id = %s LIMIT 1",
+            (user_id,),
+        )
+        if hasattr(res, "__await__"):
+            await res
+            db_user = await cursor.fetchone()
+        else:
+            db_user = cursor.fetchone()
+
+    if not db_user or not db_user.get("is_active"):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Account is inactive or no longer exists",
+        )
+
+    raw_role = (db_user.get("role") or payload.get("role") or "").strip().upper()
+    normalized_role = "ADMIN" if raw_role == "SUPER_ADMIN" else raw_role
+
+    return {
+        "user_id": db_user["id"],
+        "role": normalized_role,
+        "raw_role": raw_role,
+        "brand_id": db_user.get("brand_id"),
+        "influencer_id": db_user.get("influencer_id"),
+    }
 
 
 @app.get("/api/v1/auth/me")
@@ -1454,26 +1861,30 @@ async def logout(request: Request, response: Response):
 
 
 def _build_login_response(user: dict) -> LoginResponse:
+    role_upper = (user.get("role") or "").strip().upper()
     token = create_access_token(
         user_id=user["id"],
-        role=user["role"],
+        role=role_upper,
         brand_id=user["brand_id"],
-        influencer_id=user["influencer_id"]
+        influencer_id=user["influencer_id"],
     )
     redirect_map = {
         "SUPER_ADMIN": "/index.html?view=admin",
+        "ADMIN": "/index.html?view=admin",
         "BRAND_ADMIN": "/index.html?view=brand",
-        "CREATOR": "/index.html?view=creator"
+        "BRAND": "/index.html?view=brand",
+        "CREATOR": "/index.html?view=creator",
     }
     return LoginResponse(
         access_token=token,
         token_type="bearer",
-        role=user["role"],
+        role=role_upper,
         user_id=user["id"],
         brand_id=user["brand_id"],
         influencer_id=user["influencer_id"],
-        redirect_url=redirect_map.get(user["role"], "/index.html")
+        redirect_url=redirect_map.get(role_upper, "/index.html"),
     )
+
 
 def _send_reset_otp_email(to_email: str, otp: str):
     smtp_host = os.getenv("SMTP_HOST", "smtp.gmail.com")
@@ -1482,8 +1893,10 @@ def _send_reset_otp_email(to_email: str, otp: str):
     smtp_pass = os.getenv("SMTP_PASS", "").strip()
 
     if not smtp_user or not smtp_pass:
-        print(f"[DEV OTP] Password reset OTP for {to_email}: {otp}")
-        return
+        if os.getenv("ENV", "").lower() == "development":
+            print(f"[DEV OTP] Password reset OTP for {to_email}: {otp}")
+            return
+        raise RuntimeError("SMTP credentials are not configured on the server.")
 
     msg = EmailMessage()
     msg["Subject"] = f"{otp} is your Get You Collab verification code"
@@ -1517,27 +1930,16 @@ def _send_reset_otp_email(to_email: str, otp: str):
           </div>
         </div>
         """,
-        subtype="html"
+        subtype="html",
     )
 
-    with smtplib.SMTP(smtp_host, smtp_port) as server:
+    with smtplib.SMTP(smtp_host, smtp_port, timeout=15) as server:
         server.starttls()
         server.login(smtp_user, smtp_pass)
         server.send_message(msg)
 
-def _extract_user_row(row, keys):
-    if not row:
-        return None
-    if isinstance(row, dict):
-        return row
-    return dict(zip(keys, row))
 
-def _is_user_active(val) -> bool:
-    if isinstance(val, (bytes, bytearray)):
-        return val == b"\x01"
-    return bool(val)
-
-# --- 1. Sign in with Google (Paid & Active Users Only) ---
+# --- 1. Sign in with Google ---
 @app.post("/api/v1/auth/google")
 @limiter.limit("15/minute")
 async def google_login(request: Request, response: Response, payload: GoogleLoginRequest):
@@ -1552,16 +1954,22 @@ async def google_login(request: Request, response: Response, payload: GoogleLogi
     except Exception:
         raise HTTPException(status_code=401, detail="Invalid or expired Google token.")
 
+    if not idinfo.get("email_verified"):
+        raise HTTPException(status_code=401, detail="Google account email is not verified.")
+
     email = (idinfo.get("email") or "").strip().lower()
     full_name = (idinfo.get("name") or email.split("@")[0]).strip()
-    google_sub = idinfo.get("sub")
+    google_sub = (idinfo.get("sub") or "").strip()
     requested_role = (payload.role or "CREATOR").strip().upper()
 
-    if not email:
-        raise HTTPException(status_code=400, detail="Google account did not provide an email.")
+    if requested_role not in ("CREATOR", "BRAND_ADMIN"):
+        raise HTTPException(status_code=400, detail="Invalid portal role selected.")
+
+    if not email or not google_sub:
+        raise HTTPException(status_code=400, detail="Google account did not provide required identity claims.")
 
     async with get_db_cursor() as cursor:
-        q = cursor.execute("SELECT * FROM users WHERE LOWER(TRIM(email)) = %s", (email,))
+        q = cursor.execute("SELECT * FROM users WHERE LOWER(TRIM(email)) = %s LIMIT 1", (email,))
         if hasattr(q, "__await__"):
             await q
             user = await cursor.fetchone()
@@ -1571,22 +1979,32 @@ async def google_login(request: Request, response: Response, payload: GoogleLogi
         onboarding_required = False
 
         if user:
-            if not user.get("is_active"):
+            if not _is_user_active(user.get("is_active")):
                 raise HTTPException(status_code=403, detail="Account is inactive. Contact support.")
-            if user["role"] != "SUPER_ADMIN" and user["role"] != requested_role:
+
+            existing_role = (user.get("role") or "").strip().upper()
+            if existing_role not in ("SUPER_ADMIN", "ADMIN") and existing_role != requested_role:
                 raise HTTPException(
                     status_code=403,
-                    detail=f"This email is registered as {user['role']}. Please switch portal tabs to sign in."
+                    detail=f"This email is registered as {existing_role}. Please switch portal tabs to sign in.",
                 )
-            if not user.get("google_sub") and google_sub:
+
+            stored_sub = (user.get("google_sub") or "").strip()
+            if stored_sub and stored_sub != google_sub:
+                raise HTTPException(
+                    status_code=403,
+                    detail="Google account mismatch for this email. Contact support.",
+                )
+
+            if not stored_sub:
                 upd = cursor.execute("UPDATE users SET google_sub = %s WHERE id = %s", (google_sub, user["id"]))
                 if hasattr(upd, "__await__"):
                     await upd
 
-            if user["role"] == "CREATOR" and user.get("influencer_id"):
+            if existing_role == "CREATOR" and user.get("influencer_id"):
                 inf_q = cursor.execute(
                     "SELECT creator_handle, primary_niche FROM influencers WHERE id = %s",
-                    (user["influencer_id"],)
+                    (user["influencer_id"],),
                 )
                 if hasattr(inf_q, "__await__"):
                     await inf_q
@@ -1595,10 +2013,10 @@ async def google_login(request: Request, response: Response, payload: GoogleLogi
                     inf = cursor.fetchone()
                 if not inf or not (inf.get("creator_handle") or "").strip() or not (inf.get("primary_niche") or "").strip():
                     onboarding_required = True
-            elif user["role"] == "BRAND_ADMIN" and user.get("brand_id"):
+            elif existing_role in ("BRAND_ADMIN", "BRAND") and user.get("brand_id"):
                 br_q = cursor.execute(
                     "SELECT website_url, brand_niche, estimated_campaign_budget FROM brands WHERE id = %s",
-                    (user["brand_id"],)
+                    (user["brand_id"],),
                 )
                 if hasattr(br_q, "__await__"):
                     await br_q
@@ -1622,7 +2040,7 @@ async def google_login(request: Request, response: Response, payload: GoogleLogi
                 influencer_id = str(uuid.uuid4())
                 ins_i = cursor.execute(
                     "INSERT INTO influencers (id, name, email, password_hash) VALUES (%s, %s, %s, %s)",
-                    (influencer_id, full_name, email, "")
+                    (influencer_id, full_name, email, ""),
                 )
                 if hasattr(ins_i, "__await__"):
                     await ins_i
@@ -1631,16 +2049,20 @@ async def google_login(request: Request, response: Response, payload: GoogleLogi
 
             ins_u = cursor.execute(
                 "INSERT INTO users (id, email, password_hash, role, brand_id, influencer_id, is_active, google_sub) VALUES (%s, %s, %s, %s, %s, %s, 1, %s)",
-                (new_user_id, email, "", assigned_role, brand_id, influencer_id, google_sub)
+                (new_user_id, email, "", assigned_role, brand_id, influencer_id, google_sub),
             )
             if hasattr(ins_u, "__await__"):
                 await ins_u
 
             user = {
-                "id": new_user_id, "email": email, "password_hash": "",
-                "role": assigned_role, "brand_id": brand_id,
-                "influencer_id": influencer_id, "is_active": 1,
-                "google_sub": google_sub
+                "id": new_user_id,
+                "email": email,
+                "password_hash": "",
+                "role": assigned_role,
+                "brand_id": brand_id,
+                "influencer_id": influencer_id,
+                "is_active": 1,
+                "google_sub": google_sub,
             }
 
         login_data = _build_login_response(user)
@@ -1649,21 +2071,64 @@ async def google_login(request: Request, response: Response, payload: GoogleLogi
         _set_auth_cookie(response, request, login_data.access_token)
         return resp
 
-@app.post("/api/v1/creators/{influencer_id}/onboarding")
-async def complete_creator_onboarding(influencer_id: str, payload: CreatorOnboardingRequest):
-    phone = payload.phone_number.strip()
-    handle = payload.creator_handle.strip()
-    platform = payload.primary_platform.strip()
-    tier = payload.follower_tier.strip()
-    link = payload.profile_link.strip()
-    niche = payload.primary_niche.strip()
+@app.post("/api/v1/creators/{influencer_id}/onboarding", tags=["Creator Portal"])
+async def complete_creator_onboarding(
+    influencer_id: str,
+    payload: CreatorOnboardingRequest,
+    current_user: dict = Depends(get_current_user),
+):
+    role = (current_user.get("role") or "").upper()
+    if role == "CREATOR":
+        if current_user.get("influencer_id") != influencer_id:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="You can only complete onboarding for your own creator account.",
+            )
+    elif role != "ADMIN":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Not authorized to update creator onboarding.",
+        )
+
+    phone = (payload.phone_number or "").strip()
+    handle = (payload.creator_handle or "").strip()
+    platform = (payload.primary_platform or "").strip()
+    tier = (payload.follower_tier or "").strip()
+    link = (payload.profile_link or "").strip()
+    niche = (payload.primary_niche or "").strip()
 
     if not all([phone, handle, platform, tier, link, niche]):
-        raise HTTPException(status_code=400, detail="All 6 fields are required to unlock your Creator account.")
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="All 6 fields are required to unlock your Creator account.",
+        )
+
+    if not phone.isdigit() or len(phone) != 10:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Phone number must be exactly 10 digits.",
+        )
+
+    if not link.startswith(("https://", "http://")):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Profile link must start with https:// or http://.",
+        )
+
     if not handle.startswith("@"):
         handle = f"@{handle}"
 
     async with get_db_cursor() as cursor:
+        chk = cursor.execute("SELECT id FROM influencers WHERE id = %s LIMIT 1", (influencer_id,))
+        if hasattr(chk, "__await__"):
+            await chk
+            existing = await cursor.fetchone()
+        else:
+            existing = cursor.fetchone()
+
+        if not existing:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Creator not found.")
+
         upd = cursor.execute(
             """
             UPDATE influencers
@@ -1671,26 +2136,68 @@ async def complete_creator_onboarding(influencer_id: str, payload: CreatorOnboar
                 follower_tier = %s, profile_link = %s, primary_niche = %s
             WHERE id = %s
             """,
-            (phone, handle, platform, tier, link, niche, influencer_id)
+            (phone, handle, platform, tier, link, niche, influencer_id),
         )
         if hasattr(upd, "__await__"):
             await upd
 
     return {"status": "ok", "message": "Creator profile completed."}
 
-@app.post("/api/v1/brands/{brand_id}/onboarding")
-async def complete_brand_onboarding(brand_id: str, payload: BrandOnboardingRequest):
-    company = payload.company_name.strip()
-    website = payload.website_url.strip()
-    social = payload.social_media_link.strip()
-    niche = payload.brand_niche.strip()
-    objective = payload.campaign_objectives.strip()
-    budget = payload.estimated_campaign_budget.strip()
+@app.post("/api/v1/brands/{brand_id}/onboarding", tags=["Brand Portal"])
+async def complete_brand_onboarding(
+    brand_id: str,
+    payload: BrandOnboardingRequest,
+    current_user: dict = Depends(get_current_user),
+):
+    role = (current_user.get("role") or "").upper()
+    if role in ("BRAND", "BRAND_ADMIN"):
+        if current_user.get("brand_id") != brand_id:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="You can only complete onboarding for your own brand account.",
+            )
+    elif role != "ADMIN":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Not authorized to update brand onboarding.",
+        )
+
+    company = (payload.company_name or "").strip()
+    website = (payload.website_url or "").strip()
+    social = (payload.social_media_link or "").strip()
+    niche = (payload.brand_niche or "").strip()
+    objective = (payload.campaign_objectives or "").strip()
+    budget = (payload.estimated_campaign_budget or "").strip()
 
     if not all([company, website, social, niche, objective, budget]):
-        raise HTTPException(status_code=400, detail="All brand profile fields are required to unlock your Brand Console.")
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="All brand profile fields are required to unlock your Brand Console.",
+        )
+
+    if not website.startswith(("https://", "http://")):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Website URL must start with https:// or http://.",
+        )
+
+    if not social.startswith(("https://", "http://")):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Social media link must start with https:// or http://.",
+        )
 
     async with get_db_cursor() as cursor:
+        chk = cursor.execute("SELECT id FROM brands WHERE id = %s LIMIT 1", (brand_id,))
+        if hasattr(chk, "__await__"):
+            await chk
+            existing = await cursor.fetchone()
+        else:
+            existing = cursor.fetchone()
+
+        if not existing:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Brand not found.")
+
         upd = cursor.execute(
             """
             UPDATE brands
@@ -1698,7 +2205,7 @@ async def complete_brand_onboarding(brand_id: str, payload: BrandOnboardingReque
                 brand_niche = %s, campaign_objectives = %s, estimated_campaign_budget = %s
             WHERE id = %s
             """,
-            (company, website, social, niche, objective, budget, brand_id)
+            (company, website, social, niche, objective, budget, brand_id),
         )
         if hasattr(upd, "__await__"):
             await upd
@@ -1709,20 +2216,23 @@ async def complete_brand_onboarding(brand_id: str, payload: BrandOnboardingReque
 @app.post("/api/v1/auth/register", response_model=LoginResponse)
 @limiter.limit("10/minute")
 async def register_user(request: Request, response: Response, payload: RegisterRequest):
-    email = payload.email.strip().lower()
-    full_name = payload.full_name.strip()
+    email = (payload.email or "").strip().lower()
+    full_name = (payload.full_name or "").strip()
     requested_role = (payload.role or "CREATOR").strip().upper()
     phone = (payload.phone_number or "").strip()
 
-    if not email or "@" not in email:
+    if requested_role not in ("CREATOR", "BRAND_ADMIN"):
+        raise HTTPException(status_code=400, detail="Invalid account role selected.")
+
+    if not email or "@" not in email or "." not in email.split("@")[-1]:
         raise HTTPException(status_code=400, detail="Please enter a valid email address.")
-    if len(payload.password) < 6:
-        raise HTTPException(status_code=400, detail="Password must be at least 6 characters.")
+    if not payload.password or len(payload.password) < 8 or len(payload.password) > 128:
+        raise HTTPException(status_code=400, detail="Password must be between 8 and 128 characters.")
     if not full_name:
         raise HTTPException(status_code=400, detail="Name is required.")
 
     # Enforce mandatory creator fields upfront
-    if requested_role != "BRAND_ADMIN":
+    if requested_role == "CREATOR":
         creator_handle = (payload.creator_handle or "").strip()
         primary_platform = (payload.primary_platform or "").strip()
         follower_tier = (payload.follower_tier or "").strip()
@@ -1732,8 +2242,12 @@ async def register_user(request: Request, response: Response, payload: RegisterR
         if not all([phone, creator_handle, primary_platform, follower_tier, profile_link, primary_niche]):
             raise HTTPException(
                 status_code=400,
-                detail="All creator profile fields (WhatsApp/phone, handle, platform, follower count, profile link, and primary niche) are required."
+                detail="All creator profile fields (WhatsApp/phone, handle, platform, follower count, profile link, and primary niche) are required.",
             )
+        if not phone.isdigit() or len(phone) != 10:
+            raise HTTPException(status_code=400, detail="Phone number must be exactly 10 digits.")
+        if not profile_link.startswith(("https://", "http://")):
+            raise HTTPException(status_code=400, detail="Profile link must start with https:// or http://.")
         if not creator_handle.startswith("@"):
             creator_handle = f"@{creator_handle}"
 
@@ -1756,20 +2270,20 @@ async def register_user(request: Request, response: Response, payload: RegisterR
             if not parent_name or not parent_contact:
                 raise HTTPException(
                     status_code=400,
-                    detail="Parent or legal guardian full name and contact are required for creators under 18."
+                    detail="Parent or legal guardian full name and contact are required for creators under 18.",
                 )
             if not parent_consent_given:
                 raise HTTPException(
                     status_code=400,
-                    detail="Parental/guardian consent is required for creators under 18."
+                    detail="Parental/guardian consent is required for creators under 18.",
                 )
-        
+
     hashed_pw = get_password_hash(payload.password)
 
     async with get_db_cursor() as cursor:
         check = cursor.execute(
-            "SELECT id FROM users WHERE LOWER(TRIM(email)) = %s",
-            (email,)
+            "SELECT id FROM users WHERE LOWER(TRIM(email)) = %s LIMIT 1",
+            (email,),
         )
         if hasattr(check, "__await__"):
             await check
@@ -1780,7 +2294,7 @@ async def register_user(request: Request, response: Response, payload: RegisterR
         if existing:
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
-                detail="An account with this email already exists. Please sign in instead."
+                detail="An account with this email already exists. Please sign in instead.",
             )
 
         brand_id = None
@@ -1798,8 +2312,12 @@ async def register_user(request: Request, response: Response, payload: RegisterR
             if not all([website_url, social_media_link, brand_niche, campaign_objectives, estimated_campaign_budget]):
                 raise HTTPException(
                     status_code=400,
-                    detail="Website link, social media link, brand niche, campaign objective, and estimated budget are all required."
+                    detail="Website link, social media link, brand niche, campaign objective, and estimated budget are all required.",
                 )
+            if not website_url.startswith(("https://", "http://")):
+                raise HTTPException(status_code=400, detail="Website link must start with https:// or http://.")
+            if not social_media_link.startswith(("https://", "http://")):
+                raise HTTPException(status_code=400, detail="Social media link must start with https:// or http://.")
 
             ins_brand = cursor.execute(
                 """
@@ -1810,9 +2328,14 @@ async def register_user(request: Request, response: Response, payload: RegisterR
                 VALUES (%s, %s, %s, %s, %s, %s, %s)
                 """,
                 (
-                    brand_id, brand_title, website_url, social_media_link,
-                    brand_niche, campaign_objectives, estimated_campaign_budget
-                )
+                    brand_id,
+                    brand_title,
+                    website_url,
+                    social_media_link,
+                    brand_niche,
+                    campaign_objectives,
+                    estimated_campaign_budget,
+                ),
             )
             if hasattr(ins_brand, "__await__"):
                 await ins_brand
@@ -1829,10 +2352,23 @@ async def register_user(request: Request, response: Response, payload: RegisterR
                 VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                 """,
                 (
-                    influencer_id, full_name, email, phone, hashed_pw,
-                    creator_handle, primary_platform, follower_tier, profile_link, primary_niche,
-                    payload.dob, is_minor, parent_consent_given, parent_name, parent_contact, parent_consent_at
-                )
+                    influencer_id,
+                    full_name,
+                    email,
+                    phone,
+                    hashed_pw,
+                    creator_handle,
+                    primary_platform,
+                    follower_tier,
+                    profile_link,
+                    primary_niche,
+                    payload.dob,
+                    is_minor,
+                    parent_consent_given,
+                    parent_name,
+                    parent_contact,
+                    parent_consent_at,
+                ),
             )
             if hasattr(ins_inf, "__await__"):
                 await ins_inf
@@ -1844,7 +2380,7 @@ async def register_user(request: Request, response: Response, payload: RegisterR
             INSERT INTO users (id, email, password_hash, role, brand_id, influencer_id, is_active)
             VALUES (%s, %s, %s, %s, %s, %s, 1)
             """,
-            (new_user_id, email, hashed_pw, assigned_role, brand_id, influencer_id)
+            (new_user_id, email, hashed_pw, assigned_role, brand_id, influencer_id),
         )
         if hasattr(ins_user, "__await__"):
             await ins_user
@@ -1872,34 +2408,28 @@ def _row_to_dict(raw_row, columns):
     return dict(zip(columns, raw_row))
 
 
-def _row_to_dict(raw_row, columns):
-    if not raw_row:
-        return None
-    if isinstance(raw_row, dict):
-        return raw_row
-    return dict(zip(columns, raw_row))
+def _hash_reset_otp(user_id: str, otp: str) -> str:
+    return hashlib.sha256(f"{user_id}:{otp}".encode("utf-8")).hexdigest()
 
 
 @app.post("/api/v1/auth/forgot-password")
 @limiter.limit("5/minute")
 async def forgot_password(request: Request, payload: ForgotPasswordRequest):
-    email = payload.email.strip().lower()
+    email = (payload.email or "").strip().lower()
+    if not email or "@" not in email:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Please enter a valid email address.",
+        )
+
     raw_role = (payload.role or "CREATOR").strip().upper()
     is_brand_portal = raw_role in ("BRAND", "BRAND_ADMIN")
 
     async with get_db_cursor() as cursor:
-        # Debug: confirm which DB is active
-        db_res = cursor.execute("SELECT DATABASE()")
-        if hasattr(db_res, "__await__"):
-            await db_res
-            active_db = await cursor.fetchone()
-        else:
-            active_db = cursor.fetchone()
-
         # 1. Look up user in `users` by email first, then validate role in Python
         res = cursor.execute(
             "SELECT id, email, role, is_active, reset_otp_locked_until FROM users WHERE LOWER(TRIM(email)) = %s LIMIT 1",
-            (email,)
+            (email,),
         )
         if hasattr(res, "__await__"):
             await res
@@ -1914,19 +2444,19 @@ async def forgot_password(request: Request, payload: ForgotPasswordRequest):
             if is_brand_portal and db_role not in ("BRAND", "BRAND_ADMIN"):
                 raise HTTPException(
                     status_code=status.HTTP_404_NOT_FOUND,
-                    detail="No Brand account found for this email address."
+                    detail="No Brand account found for this email address.",
                 )
             if not is_brand_portal and db_role not in ("CREATOR", "SUPER_ADMIN", "ADMIN"):
                 raise HTTPException(
                     status_code=status.HTTP_404_NOT_FOUND,
-                    detail="No Creator account found for this email address."
+                    detail="No Creator account found for this email address.",
                 )
 
         # 2. Fallback: Only check `influencers` for creators (brands store login emails strictly in `users`)
         if not user and not is_brand_portal:
             c_res = cursor.execute(
                 "SELECT id, name, phone_number, email FROM influencers WHERE LOWER(TRIM(email)) = %s LIMIT 1",
-                (email,)
+                (email,),
             )
             if hasattr(c_res, "__await__"):
                 await c_res
@@ -1942,7 +2472,7 @@ async def forgot_password(request: Request, payload: ForgotPasswordRequest):
                     INSERT INTO users (id, email, password_hash, role, influencer_id, is_active)
                     VALUES (%s, %s, %s, %s, %s, %s)
                     """,
-                    (new_user_id, email, "", "CREATOR", creator_row["id"], 1)
+                    (new_user_id, email, "", "CREATOR", creator_row["id"], 1),
                 )
                 if hasattr(ins, "__await__"):
                     await ins
@@ -1952,17 +2482,17 @@ async def forgot_password(request: Request, payload: ForgotPasswordRequest):
             portal_label = "Brand" if is_brand_portal else "Creator"
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
-                detail=f"No {portal_label} account found for this email address."
+                detail=f"No {portal_label} account found for this email address.",
             )
 
-        # Handle '1', 1, True, or None as active
         raw_active = user.get("is_active")
-        if raw_active is not None and str(raw_active).strip().lower() in ("0", "false", "no"):
+        if raw_active is not None and not _is_user_active(raw_active):
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
-                detail="This account is currently inactive."
+                detail="This account is currently inactive.",
             )
-        # Restrciting till 10 minutes after 5 unsucesssful attempts
+
+        # Restrict for 10 minutes after 5 unsuccessful attempts
         locked_until = user.get("reset_otp_locked_until")
         if isinstance(locked_until, str):
             locked_until = datetime.fromisoformat(locked_until)
@@ -1970,15 +2500,16 @@ async def forgot_password(request: Request, payload: ForgotPasswordRequest):
             remaining_mins = max(1, int((locked_until - datetime.utcnow()).total_seconds() // 60) + 1)
             raise HTTPException(
                 status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-                detail=f"Too many failed OTP attempts. Please try requesting a new code in {remaining_mins} minute(s)."
+                detail=f"Too many failed OTP attempts. Please try requesting a new code in {remaining_mins} minute(s).",
             )
 
         otp = f"{secrets.randbelow(900000) + 100000}"
+        otp_hash = _hash_reset_otp(user["id"], otp)
         expires_at = datetime.utcnow() + timedelta(minutes=5)
 
         upd = cursor.execute(
             "UPDATE users SET reset_otp = %s, reset_otp_expires_at = %s, reset_otp_attempts = 0, reset_otp_locked_until = NULL WHERE id = %s",
-            (otp, expires_at, user["id"])
+            (otp_hash, expires_at, user["id"]),
         )
         if hasattr(upd, "__await__"):
             await upd
@@ -1995,11 +2526,19 @@ async def forgot_password(request: Request, payload: ForgotPasswordRequest):
 @app.post("/api/v1/auth/reset-password", response_model=LoginResponse)
 @limiter.limit("5/minute")
 async def reset_password(request: Request, response: Response, payload: ResetPasswordRequest):
-    email = payload.email.strip().lower()
-    if len(payload.new_password) < 6:
+    email = (payload.email or "").strip().lower()
+    clean_otp = (payload.otp or "").strip()
+
+    if not email or "@" not in email:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Password must be at least 6 characters long."
+            detail="Please enter a valid email address.",
+        )
+
+    if not payload.new_password or len(payload.new_password) < 8 or len(payload.new_password) > 128:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Password must be between 8 and 128 characters long.",
         )
 
     async with get_db_cursor() as cursor:
@@ -2008,8 +2547,9 @@ async def reset_password(request: Request, response: Response, payload: ResetPas
             SELECT id, email, role, brand_id, influencer_id, is_active, reset_otp, reset_otp_expires_at, reset_otp_attempts
             FROM users
             WHERE LOWER(TRIM(email)) = %s
+            LIMIT 1
             """,
-            (email,)
+            (email,),
         )
         if hasattr(res, "__await__"):
             await res
@@ -2019,19 +2559,19 @@ async def reset_password(request: Request, response: Response, payload: ResetPas
 
         user = _extract_user_row(
             raw_user,
-            ["id", "email", "role", "brand_id", "influencer_id", "is_active", "reset_otp", "reset_otp_expires_at", "reset_otp_attempts"]
+            ["id", "email", "role", "brand_id", "influencer_id", "is_active", "reset_otp", "reset_otp_expires_at", "reset_otp_attempts"],
         )
 
         if not user:
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
-                detail="No account found for this email address."
+                detail="No account found for this email address.",
             )
 
         if user.get("is_active") is not None and not _is_user_active(user.get("is_active")):
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
-                detail="This account is currently inactive."
+                detail="This account is currently inactive.",
             )
 
         stored_otp = str(user.get("reset_otp") or "").strip()
@@ -2040,7 +2580,7 @@ async def reset_password(request: Request, response: Response, payload: ResetPas
         if not stored_otp:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
-                detail="No active verification code found. Please request a new one."
+                detail="No active verification code found. Please request a new one.",
             )
 
         expires_at = user.get("reset_otp_expires_at")
@@ -2049,7 +2589,7 @@ async def reset_password(request: Request, response: Response, payload: ResetPas
         if not expires_at or datetime.utcnow() > expires_at:
             clr = cursor.execute(
                 "UPDATE users SET reset_otp = NULL, reset_otp_expires_at = NULL, reset_otp_attempts = 0 WHERE id = %s",
-                (user["id"],)
+                (user["id"],),
             )
             if hasattr(clr, "__await__"):
                 await clr
@@ -2060,11 +2600,12 @@ async def reset_password(request: Request, response: Response, payload: ResetPas
                     await commit_res
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Verification code has expired. Please request a new one."
+                detail="Verification code has expired. Please request a new one.",
             )
 
-         # Cooldown for the 10 mins after unsuccessful login
-        if not secrets.compare_digest(stored_otp, payload.otp.strip()):
+        # Compare hashed OTP in constant time
+        candidate_hash = _hash_reset_otp(user["id"], clean_otp)
+        if not clean_otp or not secrets.compare_digest(stored_otp, candidate_hash):
             new_attempts = attempts + 1
             if new_attempts >= 5:
                 locked_until = datetime.utcnow() + timedelta(minutes=10)
@@ -2074,7 +2615,7 @@ async def reset_password(request: Request, response: Response, payload: ResetPas
                     SET reset_otp = NULL, reset_otp_expires_at = NULL, reset_otp_attempts = 0, reset_otp_locked_until = %s
                     WHERE id = %s
                     """,
-                    (locked_until, user["id"])
+                    (locked_until, user["id"]),
                 )
                 if hasattr(lock_upd, "__await__"):
                     await lock_upd
@@ -2085,12 +2626,12 @@ async def reset_password(request: Request, response: Response, payload: ResetPas
                         await commit_res
                 raise HTTPException(
                     status_code=status.HTTP_400_BAD_REQUEST,
-                    detail="Too many failed attempts. Your verification code has been invalidated—please wait 10 minutes before requesting a new one."
+                    detail="Too many failed attempts. Your verification code has been invalidated—please wait 10 minutes before requesting a new one.",
                 )
 
             inc_upd = cursor.execute(
                 "UPDATE users SET reset_otp_attempts = %s WHERE id = %s",
-                (new_attempts, user["id"])
+                (new_attempts, user["id"]),
             )
             if hasattr(inc_upd, "__await__"):
                 await inc_upd
@@ -2101,7 +2642,7 @@ async def reset_password(request: Request, response: Response, payload: ResetPas
                     await commit_res
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
-                detail=f"Invalid 6-digit verification code. {5 - new_attempts} attempt(s) remaining."
+                detail=f"Invalid 6-digit verification code. {5 - new_attempts} attempt(s) remaining.",
             )
 
         hashed = get_password_hash(payload.new_password)
@@ -2111,12 +2652,11 @@ async def reset_password(request: Request, response: Response, payload: ResetPas
             SET password_hash = %s, reset_otp = NULL, reset_otp_expires_at = NULL, reset_otp_attempts = 0, reset_otp_locked_until = NULL
             WHERE id = %s
             """,
-            (hashed, user["id"])
+            (hashed, user["id"]),
         )
         if hasattr(upd, "__await__"):
             await upd
 
-        # Ensure updated password_hash commits immediately to the database
         conn = getattr(cursor, "connection", None)
         if conn and hasattr(conn, "commit"):
             commit_res = conn.commit()
@@ -2129,15 +2669,44 @@ async def reset_password(request: Request, response: Response, payload: ResetPas
     
 # --- Brands Login and Data ---
 @app.get("/api/v1/brand/portal-data", tags=["Brand Portal"])
-async def get_brand_portal_data(brand_id: str):
-    if not brand_id:
-        raise HTTPException(status_code=400, detail="brand_id query parameter is required.")
+async def get_brand_portal_data(
+    brand_id: Optional[str] = None,
+    current_user: dict = Depends(get_current_user),
+):
+    role = (current_user.get("role") or "").upper()
+    if role in ("BRAND", "BRAND_ADMIN"):
+        caller_brand_id = (current_user.get("brand_id") or "").strip()
+        if not caller_brand_id:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Brand profile not linked to your account.",
+            )
+        if brand_id and brand_id.strip() != caller_brand_id:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="You can only view portal data for your own brand.",
+            )
+        target_brand_id = caller_brand_id
+    elif role == "ADMIN":
+        target_brand_id = (brand_id or "").strip()
+        if not target_brand_id:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="brand_id query parameter is required for admin lookup.",
+            )
+    else:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Not authorized to view brand portal data.",
+        )
+
+    is_super_admin = role == "ADMIN"
 
     async with get_db_cursor() as cursor:
         # 1. Verify Brand Exists
         await cursor.execute(
-            "SELECT id, name, website_url FROM brands WHERE id = %s;", 
-            (brand_id,)
+            "SELECT id, name, website_url FROM brands WHERE id = %s;",
+            (target_brand_id,),
         )
         brand = await cursor.fetchone()
         if not brand:
@@ -2151,7 +2720,7 @@ async def get_brand_portal_data(brand_id: str):
             WHERE brand_id = %s
             ORDER BY created_at DESC;
             """,
-            (brand_id,)
+            (target_brand_id,),
         )
         campaigns = await cursor.fetchall()
 
@@ -2169,11 +2738,11 @@ async def get_brand_portal_data(brand_id: str):
             LEFT JOIN commission_ledger cl ON o.id = cl.order_id
             WHERE o.brand_id = %s AND o.order_status != 'CANCELLED';
             """,
-            (brand_id,)
+            (target_brand_id,),
         )
         metrics = await cursor.fetchone()
 
-        # 4. Scoped Brand Orders (Explicit table aliases to prevent collision)
+        # 4. Scoped Brand Orders
         await cursor.execute(
             """
             SELECT 
@@ -2193,7 +2762,7 @@ async def get_brand_portal_data(brand_id: str):
             ORDER BY o.placed_at DESC
             LIMIT 20;
             """,
-            (brand_id,)
+            (target_brand_id,),
         )
         orders = await cursor.fetchall()
 
@@ -2216,15 +2785,30 @@ async def get_brand_portal_data(brand_id: str):
             INNER JOIN orders o ON i.id = o.influencer_id AND o.order_status != 'CANCELLED'
             LEFT JOIN commission_ledger cl ON o.id = cl.order_id
             WHERE o.brand_id = %s
-            GROUP BY i.id
+            GROUP BY i.id, i.name, i.email, i.phone_number, i.registration_fee_status, i.is_blacklisted
             ORDER BY total_sales_attributed DESC;
             """,
-            (brand_id,)
+            (target_brand_id,),
         )
         creators = await cursor.fetchall()
 
     active_count = sum(1 for c in creators if not c.get("is_blacklisted"))
     blacklisted_count = sum(1 for c in creators if c.get("is_blacklisted"))
+
+    sanitized_creators = []
+    for cr in creators:
+        entry = {
+            "id": cr["id"],
+            "name": cr["name"],
+            "registration_fee_status": cr["registration_fee_status"],
+            "is_blacklisted": cr["is_blacklisted"],
+            "total_sales_attributed": float(cr["total_sales_attributed"]),
+            "payable_commission": float(cr["payable_commission"]),
+        }
+        if is_super_admin:
+            entry["email"] = cr["email"]
+            entry["phone_number"] = cr["phone_number"]
+        sanitized_creators.append(entry)
 
     return {
         "brand": dict(brand),
@@ -2235,22 +2819,15 @@ async def get_brand_portal_data(brand_id: str):
             "payable_commissions": float(metrics["payable_commissions"]),
             "total_creators": len(creators),
             "active_creators": active_count,
-            "blacklisted_creators": blacklisted_count
+            "blacklisted_creators": blacklisted_count,
         },
         "orders": [dict(o) for o in orders],
-        "creators": [
-            {
-                **dict(cr),
-                "total_sales_attributed": float(cr["total_sales_attributed"]),
-                "payable_commission": float(cr["payable_commission"])
-            }
-            for cr in creators
-        ]
+        "creators": sanitized_creators,
     }
     
 
-@app.get("/api/v1/public/campaigns")
-async def get_public_latest_campaigns(limit: int = 6):
+@app.get("/api/v1/public/campaigns", tags=["Public Landing"])
+async def get_public_latest_campaigns(limit: int = 10):
     safe_limit = max(1, min(limit, 12))
     async with get_db_cursor() as cursor:
         await cursor.execute(
@@ -2259,10 +2836,9 @@ async def get_public_latest_campaigns(limit: int = 6):
                 bd.id,
                 bd.title AS campaign_title,
                 bd.description,
-                bd.participation_fee,
-                bd.commission_percentage,
-                bd.status,
-                bd.deal_status,
+                COALESCE(bd.participation_fee, 0.00) AS participation_fee,
+                COALESCE(bd.commission_percentage, 0.00) AS commission_percentage,
+                COALESCE(bd.status, bd.deal_status, 'ACTIVE') AS status,
                 bd.created_at,
                 b.name AS brand_name
             FROM brand_deals bd
@@ -2271,18 +2847,32 @@ async def get_public_latest_campaigns(limit: int = 6):
             ORDER BY bd.created_at DESC
             LIMIT %s
             """,
-            (safe_limit,)
+            (safe_limit,),
         )
-        campaigns = await cursor.fetchall()
+        rows = await cursor.fetchall()
+
+    campaigns = [
+        {
+            "id": r["id"],
+            "campaign_title": r["campaign_title"],
+            "description": r["description"] or "",
+            "participation_fee": float(r["participation_fee"]),
+            "commission_percentage": float(r["commission_percentage"]),
+            "status": r["status"],
+            "created_at": str(r["created_at"]) if r["created_at"] else None,
+            "brand_name": r["brand_name"],
+        }
+        for r in rows
+    ]
 
     return {
         "count": len(campaigns),
-        "campaigns": campaigns
+        "campaigns": campaigns,
     }
 
 # Affiliate Links
 def _sanitize_slug(raw: str) -> str:
-    cleaned = re.sub(r"[^a-zA-Z0-9_-]+", "-", raw.strip().lower()).strip("-")
+    cleaned = re.sub(r"[^a-zA-Z0-9_-]+", "-", (raw or "").strip().lower()).strip("-")
     return cleaned[:60] if cleaned else f"gyc-{secrets.token_hex(3)}"
 
 
@@ -2293,58 +2883,151 @@ def _build_tracked_url(
     coupon_code: Optional[str] = None,
     auto_apply_shopify: bool = True,
 ) -> str:
-    if not base_url.startswith(("http://", "https://")):
-        base_url = "https://" + base_url.lstrip("/")
+    raw_url = (base_url or "").strip()
+    if "://" in raw_url and not raw_url.lower().startswith(("http://", "https://")):
+        raise ValueError("Destination URL must use http:// or https://.")
 
-    parsed = urlparse(base_url)
+    if not raw_url.lower().startswith(("http://", "https://")):
+        raw_url = "https://" + raw_url.lstrip("/")
+
+    parsed = urlparse(raw_url)
+    if not parsed.netloc:
+        raise ValueError("Invalid destination URL: missing domain host.")
+
     query_params = dict(parse_qsl(parsed.query))
     query_params.update({
         "utm_source": "gyc",
         "utm_medium": "creator",
-        "utm_campaign": deal_id[:8],
+        "utm_campaign": (deal_id or "")[:8],
         "ref": slug,
     })
 
+    clean_coupon = (coupon_code or "").strip().upper()
+
     # If a coupon code is paired and Shopify auto-apply is enabled:
-    # Converts https://store.com/products/item -> https://store.com/discount/CODE?redirect=/products/item&...
-    if coupon_code and auto_apply_shopify:
+    # Converts https://store.com/products/item?v=1 -> https://store.com/discount/CODE?redirect=/products/item?v=1&...
+    if clean_coupon and auto_apply_shopify:
         target_path = parsed.path if parsed.path and parsed.path != "/" else "/"
+        if parsed.query:
+            target_path = f"{target_path}?{parsed.query}"
         query_params["redirect"] = target_path
-        new_path = f"/discount/{coupon_code.strip().upper()}"
+        safe_code = quote(clean_coupon, safe="")
+        new_path = f"/discount/{safe_code}"
         return urlunparse(parsed._replace(path=new_path, query=urlencode(query_params)))
 
     return urlunparse(parsed._replace(query=urlencode(query_params)))
 
-# 1. Hydrate Dropdowns (All Brands, Brand Deals, Influencers)
-@app.get("/api/v1/affiliate-links/context")
-async def get_affiliate_context():
+# 1. Hydrate Dropdowns (Role-Scoped Brands, Brand Deals, Influencers)
+@app.get("/api/v1/affiliate-links/context", tags=["Affiliate Links"])
+async def get_affiliate_context(
+    current_user: dict = Depends(get_current_user),
+):
+    role = (current_user.get("role") or "").upper()
+    if role not in ("ADMIN", "BRAND", "BRAND_ADMIN", "CREATOR"):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Not authorized to access affiliate context.",
+        )
+
+    is_super_admin = role == "ADMIN"
+    caller_brand_id = current_user.get("brand_id")
+    caller_influencer_id = current_user.get("influencer_id")
+
     async with get_db_cursor() as cursor:
-        await cursor.execute("SELECT id, name, website_url, logo_url FROM brands ORDER BY name ASC")
+        # 1. Brands
+        if role in ("BRAND", "BRAND_ADMIN"):
+            if not caller_brand_id:
+                raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Brand profile not linked.")
+            await cursor.execute(
+                "SELECT id, name, website_url, logo_url FROM brands WHERE id = %s ORDER BY name ASC",
+                (caller_brand_id,),
+            )
+        else:
+            await cursor.execute("SELECT id, name, website_url, logo_url FROM brands ORDER BY name ASC")
         brands = await cursor.fetchall()
 
-        await cursor.execute("""
-            SELECT id, brand_id, title, commission_percentage, deal_status
-            FROM brand_deals
-            ORDER BY created_at DESC
-        """)
+        # 2. Brand Deals
+        if role in ("BRAND", "BRAND_ADMIN"):
+            await cursor.execute(
+                """
+                SELECT id, brand_id, title, commission_percentage, deal_status
+                FROM brand_deals
+                WHERE brand_id = %s
+                ORDER BY created_at DESC
+                """,
+                (caller_brand_id,),
+            )
+        elif role == "CREATOR":
+            await cursor.execute(
+                """
+                SELECT id, brand_id, title, commission_percentage, deal_status
+                FROM brand_deals
+                WHERE UPPER(COALESCE(deal_status, 'ACTIVE')) IN ('ACTIVE', 'LIVE', 'OPEN')
+                ORDER BY created_at DESC
+                """
+            )
+        else:
+            await cursor.execute(
+                """
+                SELECT id, brand_id, title, commission_percentage, deal_status
+                FROM brand_deals
+                ORDER BY created_at DESC
+                """
+            )
         deals = await cursor.fetchall()
 
-        await cursor.execute("""
-            SELECT id, name, email, creator_handle, primary_platform, follower_tier
-            FROM influencers
-            WHERE is_blacklisted = 0 OR is_blacklisted IS NULL
-            ORDER BY name ASC
-        """)
-        influencers = await cursor.fetchall()
+        # 3. Influencers (redact email for non-admins; scope creators to themselves)
+        if role == "CREATOR":
+            if not caller_influencer_id:
+                raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Creator profile not linked.")
+            await cursor.execute(
+                """
+                SELECT id, name, email, creator_handle, primary_platform, follower_tier
+                FROM influencers
+                WHERE id = %s
+                LIMIT 1
+                """,
+                (caller_influencer_id,),
+            )
+        else:
+            await cursor.execute(
+                """
+                SELECT id, name, email, creator_handle, primary_platform, follower_tier
+                FROM influencers
+                WHERE is_blacklisted = 0 OR is_blacklisted IS NULL
+                ORDER BY name ASC
+                """
+            )
+        raw_influencers = await cursor.fetchall()
+
+    sanitized_influencers = []
+    for inf in raw_influencers:
+        entry = {
+            "id": inf["id"],
+            "name": inf["name"],
+            "creator_handle": inf["creator_handle"],
+            "primary_platform": inf["primary_platform"],
+            "follower_tier": inf["follower_tier"],
+        }
+        if is_super_admin or role == "CREATOR":
+            entry["email"] = inf["email"]
+        sanitized_influencers.append(entry)
 
     return {
-        "brands": brands,
-        "deals": deals,
-        "influencers": influencers,
+        "brands": [dict(b) for b in brands],
+        "deals": [
+            {
+                **dict(d),
+                "commission_percentage": float(d["commission_percentage"] or 0),
+            }
+            for d in deals
+        ],
+        "influencers": sanitized_influencers,
     }
 
-
 # 2. List All Generated Affiliate Links (Joined with Brand, Deal & Creator)
+APP_BASE_URL = os.getenv("APP_BASE_URL", "").rstrip("/")
+
 @app.get("/api/v1/affiliate-links")
 async def list_affiliate_links(
     request: Request,
@@ -2352,28 +3035,25 @@ async def list_affiliate_links(
     deal_id: Optional[str] = None,
     influencer_id: Optional[str] = None,
     status_filter: Optional[str] = Query(None, alias="status"),
+    current_user: dict = Depends(get_current_user),
 ):
-    conditions = ["1=1"]
-    params = []
+    role = (current_user.get("role") or "").upper()
 
-    if brand_id:
-        conditions.append("al.brand_id = %s")
-        params.append(brand_id)
-    if deal_id:
-        conditions.append("al.deal_id = %s")
-        params.append(deal_id)
-    if influencer_id:
-        conditions.append("al.influencer_id = %s")
-        params.append(influencer_id)
-    if status_filter:
-        conditions.append("al.status = %s")
-        params.append(status_filter)
-
-    where_clause = " AND ".join(conditions)
+    # Enforce tenant isolation: non-admins can only query their own records
+    if role in ("BRAND", "BRAND_ADMIN"):
+        brand_id = current_user.get("brand_id")
+        if not brand_id:
+            raise HTTPException(status_code=403, detail="Brand profile not linked.")
+    elif role == "CREATOR":
+        influencer_id = current_user.get("influencer_id")
+        if not influencer_id:
+            raise HTTPException(status_code=403, detail="Creator profile not linked.")
+    elif role != "ADMIN":
+        raise HTTPException(status_code=403, detail="Not authorized to view affiliate links.")
 
     async with get_db_cursor() as cursor:
         await cursor.execute(
-            f"""
+            """
             SELECT
                 al.id,
                 al.slug,
@@ -2395,44 +3075,86 @@ async def list_affiliate_links(
             JOIN brands b ON al.brand_id = b.id
             JOIN brand_deals bd ON al.deal_id = bd.id
             JOIN influencers inf ON al.influencer_id = inf.id
-            WHERE {where_clause}
+            WHERE (%s IS NULL OR al.brand_id = %s)
+              AND (%s IS NULL OR al.deal_id = %s)
+              AND (%s IS NULL OR al.influencer_id = %s)
+              AND (%s IS NULL OR al.status = %s)
             ORDER BY al.created_at DESC
             """,
-            tuple(params),
+            (
+                brand_id, brand_id,
+                deal_id, deal_id,
+                influencer_id, influencer_id,
+                status_filter, status_filter,
+            ),
         )
         rows = await cursor.fetchall()
 
-    base_host = str(request.base_url).rstrip("/")
-    for item in rows:
-        item["short_url"] = f"{base_host}/r/{item['slug']}"
+    if APP_BASE_URL:
+        base_host = APP_BASE_URL
+    else:
+        scheme = "https" if _is_https_request(request) else request.url.scheme
+        host = request.headers.get("x-forwarded-host") or request.headers.get("host") or request.url.netloc
+        base_host = f"{scheme}://{host}".rstrip("/")
 
-    return {"links": rows}
+    links = []
+    for row in rows:
+        item = dict(row)
+        item["commission_percentage"] = float(item["commission_percentage"] or 0)
+        if item.get("created_at") is not None:
+            item["created_at"] = str(item["created_at"])
+        item["short_url"] = f"{base_host}/r/{item['slug']}"
+        links.append(item)
+
+    return {"links": links}
 
 
 # 3. Generate a New Creator Tracking Link
-@app.post("/api/v1/affiliate-links/generate")
-async def generate_affiliate_link(payload: GenerateAffiliateLinkRequest, request: Request):
+@app.post("/api/v1/affiliate-links/generate", tags=["Affiliate Links"])
+async def generate_affiliate_link(
+    payload: GenerateAffiliateLinkRequest,
+    request: Request,
+    current_user: dict = Depends(get_current_user),
+):
+    if (current_user.get("role") or "").upper() != "ADMIN":
+        raise HTTPException(status_code=403, detail="Only Super Admins can generate affiliate links.")
+
     async with get_db_cursor() as cursor:
         await cursor.execute("SELECT id, name, website_url FROM brands WHERE id = %s", (payload.brand_id,))
         brand = await cursor.fetchone()
         if not brand:
             raise HTTPException(status_code=404, detail="Selected brand not found.")
 
-        await cursor.execute("SELECT id, brand_id, title FROM brand_deals WHERE id = %s", (payload.deal_id,))
+        await cursor.execute(
+            "SELECT id, brand_id, title, deal_status FROM brand_deals WHERE id = %s",
+            (payload.deal_id,),
+        )
         deal = await cursor.fetchone()
         if not deal or deal["brand_id"] != payload.brand_id:
             raise HTTPException(status_code=400, detail="Selected campaign does not belong to this brand.")
+        if (deal.get("deal_status") or "ACTIVE").upper() not in ("ACTIVE", "LIVE", "OPEN"):
+            raise HTTPException(status_code=400, detail="Cannot generate links for an inactive campaign.")
 
-        await cursor.execute("SELECT id, name, creator_handle FROM influencers WHERE id = %s", (payload.influencer_id,))
+        await cursor.execute(
+            "SELECT id, name, creator_handle, is_blacklisted FROM influencers WHERE id = %s",
+            (payload.influencer_id,),
+        )
         influencer = await cursor.fetchone()
         if not influencer:
             raise HTTPException(status_code=404, detail="Selected creator not found.")
+        if influencer.get("is_blacklisted"):
+            raise HTTPException(status_code=400, detail="Cannot generate affiliate links for a blacklisted creator.")
 
         dest_url = (payload.destination_url or "").strip() or (brand.get("website_url") or "").strip()
         if not dest_url:
             raise HTTPException(
                 status_code=400,
                 detail="Destination URL is required because this brand has no default website URL saved.",
+            )
+        if not dest_url.startswith(("https://", "http://")):
+            raise HTTPException(
+                status_code=400,
+                detail="Destination URL must start with https:// or http://.",
             )
 
         if payload.slug and payload.slug.strip():
@@ -2460,6 +3182,11 @@ async def generate_affiliate_link(payload: GenerateAffiliateLinkRequest, request
                     detail=f"Coupon code '{coupon}' is already assigned to another link for this brand.",
                 )
 
+        try:
+            tracked_preview = _build_tracked_url(dest_url, slug, payload.deal_id, coupon_code=coupon)
+        except ValueError as ve:
+            raise HTTPException(status_code=400, detail=str(ve))
+
         link_id = str(uuid.uuid4())
         await cursor.execute(
             """
@@ -2471,12 +3198,18 @@ async def generate_affiliate_link(payload: GenerateAffiliateLinkRequest, request
             (link_id, slug, payload.brand_id, payload.deal_id, payload.influencer_id, dest_url, coupon),
         )
 
-    base_host = str(request.base_url).rstrip("/")
+    if APP_BASE_URL:
+        base_host = APP_BASE_URL
+    else:
+        scheme = "https" if _is_https_request(request) else request.url.scheme
+        host = request.headers.get("x-forwarded-host") or request.headers.get("host") or request.url.netloc
+        base_host = f"{scheme}://{host}".rstrip("/")
+
     return {
         "id": link_id,
         "slug": slug,
         "short_url": f"{base_host}/r/{slug}",
-        "tracked_destination_url": _build_tracked_url(dest_url, slug, payload.deal_id),
+        "tracked_destination_url": tracked_preview,
         "coupon_code": coupon,
         "status": "ACTIVE",
     }
@@ -2484,22 +3217,37 @@ async def generate_affiliate_link(payload: GenerateAffiliateLinkRequest, request
 
 # 4. Toggle Link Status (ACTIVE / PAUSED)
 @app.patch("/api/v1/affiliate-links/{link_id}/status")
-async def update_affiliate_link_status(link_id: str, payload: UpdateLinkStatusRequest):
+async def update_affiliate_link_status(
+    link_id: str,
+    payload: UpdateLinkStatusRequest,
+    current_user: dict = Depends(get_current_user),
+):
+    role = (current_user.get("role") or "").upper()
+    if role != "ADMIN":
+        raise HTTPException(status_code=403, detail="Only Super Admins can update affiliate link status.")
+
+    new_status = (payload.status or "").strip().upper()
+    if new_status not in ("ACTIVE", "PAUSED"):
+        raise HTTPException(status_code=400, detail="Status must be ACTIVE or PAUSED.")
+
     async with get_db_cursor() as cursor:
         await cursor.execute(
             "UPDATE affiliate_links SET status = %s WHERE id = %s",
-            (payload.status, link_id),
+            (new_status, link_id),
         )
-        if  cursor.rowcount == 0:
+        if cursor.rowcount == 0:
             raise HTTPException(status_code=404, detail="Affiliate link not found.")
 
-    return {"id": link_id, "status": payload.status}
+    return {"id": link_id, "status": new_status}
 
 
 # 5. Public Zero-Write Redirect Engine (/r/{slug})
 @app.get("/r/{slug}")
 async def redirect_affiliate_link(slug: str):
-    clean_slug = slug.strip().lower()
+    clean_slug = (slug or "").strip().lower()
+    if not clean_slug or len(clean_slug) > 80:
+        raise HTTPException(status_code=404, detail="Tracking link not found.")
+
     async with get_db_cursor() as cursor:
         await cursor.execute(
             """
@@ -2521,24 +3269,33 @@ async def redirect_affiliate_link(slug: str):
     if not row:
         raise HTTPException(status_code=404, detail="Tracking link not found.")
 
-    if row["status"] != "ACTIVE":
+    if (row.get("status") or "").upper() != "ACTIVE":
         raise HTTPException(status_code=410, detail="This campaign link has been paused or expired.")
 
-    target_url = _build_tracked_url(
-        row["destination_url"],
-        clean_slug,
-        row["deal_id"],
-        coupon_code=row.get("coupon_code"),
-        auto_apply_shopify=bool(row.get("supports_auto_discount", 1)),
-    )
+    raw_auto = row.get("supports_auto_discount")
+    auto_apply = True if raw_auto is None else _is_user_active(raw_auto)
+
+    try:
+        target_url = _build_tracked_url(
+            row["destination_url"],
+            clean_slug,
+            row["deal_id"],
+            coupon_code=row.get("coupon_code"),
+            auto_apply_shopify=auto_apply,
+        )
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Invalid redirect destination.")
+
+    if not target_url.startswith(("https://", "http://")):
+        raise HTTPException(status_code=400, detail="Invalid redirect destination.")
+
     return RedirectResponse(url=target_url, status_code=302)
 
 
-from fastapi.responses import RedirectResponse
-
 @app.get("/")
 async def root_redirect():
-    return RedirectResponse(url="/login.html")
+    return RedirectResponse(url="/login.html", status_code=302)
+
 
 @app.get("/api/v1/auth/config")
 async def get_auth_config():
@@ -2546,16 +3303,13 @@ async def get_auth_config():
         "google_client_id": os.getenv("GOOGLE_CLIENT_ID", "").strip()
     }
 
-import os
-from pathlib import Path
 
 # Resolve the absolute path to the frontend folder
 BASE_DIR = Path(__file__).resolve().parent.parent  # Points to omniplus/
 FRONTEND_DIR = BASE_DIR / "frontend"
 
 if FRONTEND_DIR.exists():
-    # 1. Direct explicit routes
-    @app.get("/")
+    # 1. Direct explicit routes (keep `/` handled solely by root_redirect above)
     @app.get("/login.html")
     async def serve_login():
         return FileResponse(FRONTEND_DIR / "login.html")
@@ -2566,8 +3320,15 @@ if FRONTEND_DIR.exists():
 
     @app.get("/affiliate_links.html")
     async def serve_affiliate_links_page():
-        return FileResponse(FRONTEND_DIR /"affiliate_links.html")
+        return FileResponse(FRONTEND_DIR / "affiliate_links.html")
 
-    # 2. Mount static folder for CSS, JS, and other assets
+    @app.get("/privacy-policy.html")
+    async def serve_privacy_policy():
+        return FileResponse(FRONTEND_DIR / "privacy-policy.html")
+
+    @app.get("/security-policy.html")
+    async def serve_security_policy():
+        return FileResponse(FRONTEND_DIR / "security-policy.html")
+
+    # 2. Mount static folder for CSS, JS, and other assets (MUST remain the very last route)
     app.mount("/", StaticFiles(directory=str(FRONTEND_DIR), html=True), name="static")
-    

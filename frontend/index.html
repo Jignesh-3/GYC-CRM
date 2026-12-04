@@ -2054,7 +2054,7 @@ button.is-refreshing {
     const alertEl = document.getElementById("onboardingAlert");
     alertEl.classList.add("hidden");
 
-    const influencerId = localStorage.getItem("influencer_id") || localStorage.getItem("active_influencer_id");
+    let influencerId = localStorage.getItem("influencer_id") || localStorage.getItem("active_influencer_id");
     const primary_niche = document.getElementById("obNiche").value.trim();
     if (!primary_niche) {
       alertEl.textContent = "Please select your Primary Content Niche.";
@@ -2067,11 +2067,24 @@ button.is-refreshing {
     btn.textContent = "Saving Profile...";
 
     try {
-      const res = await fetch(`/api/v1/creators/${influencerId}/onboarding`, {
+      if (!influencerId) {
+        const meRes = await fetch("/api/v1/auth/me", { credentials: "include" });
+        if (meRes.ok) {
+          const meData = await meRes.json();
+          influencerId = meData.influencer_id;
+          if (influencerId) localStorage.setItem("influencer_id", influencerId);
+        }
+      }
+
+      if (!influencerId) {
+        throw new Error("Unable to resolve your Creator ID. Please refresh and sign in again.");
+      }
+
+      const res = await fetch(`/api/v1/creators/${encodeURIComponent(influencerId)}/onboarding`, {
         method: "POST",
+        credentials: "include",
         headers: {
-          "Content-Type": "application/json",
-          "Authorization": `Bearer ${localStorage.getItem("gyc_token") || ""}`
+          "Content-Type": "application/json"
         },
         body: JSON.stringify({
           phone_number: document.getElementById("obPhone").value.trim(),
@@ -2087,6 +2100,7 @@ button.is-refreshing {
 
       localStorage.removeItem("gyc_onboarding_required");
       document.getElementById("creatorOnboardingModal").classList.add("hidden");
+      window.location.reload();
     } catch (err) {
       alertEl.textContent = err.message;
       alertEl.classList.remove("hidden");
@@ -2237,7 +2251,7 @@ button.is-refreshing {
     const alertEl = document.getElementById("brandOnboardingAlert");
     alertEl.classList.add("hidden");
 
-    const brandId = localStorage.getItem("brand_id") || localStorage.getItem("active_brand_id");
+    let brandId = localStorage.getItem("brand_id") || localStorage.getItem("active_brand_id");
     const brand_niche = document.getElementById("obBrandNiche").value.trim();
     const campaign_objectives = document.getElementById("obBrandObjective").value.trim();
 
@@ -2252,11 +2266,24 @@ button.is-refreshing {
     btn.textContent = "Saving Brand Profile...";
 
     try {
-      const res = await fetch(`/api/v1/brands/${brandId}/onboarding`, {
+      if (!brandId) {
+        const meRes = await fetch("/api/v1/auth/me", { credentials: "include" });
+        if (meRes.ok) {
+          const meData = await meRes.json();
+          brandId = meData.brand_id;
+          if (brandId) localStorage.setItem("brand_id", brandId);
+        }
+      }
+
+      if (!brandId) {
+        throw new Error("Unable to resolve your Brand ID. Please refresh and sign in again.");
+      }
+
+      const res = await fetch(`/api/v1/brands/${encodeURIComponent(brandId)}/onboarding`, {
         method: "POST",
+        credentials: "include",
         headers: {
-          "Content-Type": "application/json",
-          "Authorization": `Bearer ${localStorage.getItem("gyc_token") || ""}`
+          "Content-Type": "application/json"
         },
         body: JSON.stringify({
           company_name: document.getElementById("obBrandCompany").value.trim(),
@@ -2282,10 +2309,11 @@ button.is-refreshing {
       btn.textContent = "Save & Unlock Brand Console →";
     }
   }
-</script>
+  </script>
 
   <!-- Include Client Controller Script -->
   <script src="https://checkout.razorpay.com/v1/checkout.js"></script>
   <script type="module" src="/app.js"></script>
+  <script src="/auth-guard.js"></script>
 </body>
 </html>

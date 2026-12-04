@@ -33,3 +33,4 @@ Thumbs.db
 *.sql
 venv/
 __pycache__/
+semgrep_report.txt

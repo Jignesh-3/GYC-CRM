@@ -210,14 +210,13 @@ async def disburse_creator_payout(
         ledger_ids = [r["id"] for r in payable_records]
 
         # 2. Bulk transition status to PAID
-        format_strings = ','.join(['%s'] * len(ledger_ids))
-        await cursor.execute(
-            f"""
-            UPDATE commission_ledger 
+        await cursor.executemany(
+            """
+            UPDATE commission_ledger
             SET commission_status = 'PAID'
-            WHERE id IN ({format_strings});
+            WHERE id = %s;
             """,
-            tuple(ledger_ids)
+            [(item_id,) for item_id in ledger_ids],
         )
 
         # 3. Write payout audit record
@@ -418,16 +417,15 @@ async def execute_batch_payout(
         line_item_ids = [r["id"] for r in rows]
 
         # 2. Update status to PAID using your schema's payout_batch_id and payout_timestamp
-        format_strings = ','.join(['%s'] * len(line_item_ids))
-        await cursor.execute(
-            f"""
-            UPDATE commission_ledger 
+        await cursor.executemany(
+            """
+            UPDATE commission_ledger
             SET commission_status = 'PAID',
                 payout_batch_id = %s,
                 payout_timestamp = NOW()
-            WHERE id IN ({format_strings});
+            WHERE id = %s;
             """,
-            [batch_reference, *line_item_ids]
+            [(batch_reference, item_id) for item_id in line_item_ids],
         )
 
         # 3. Create disbursement record in payout_disbursements
