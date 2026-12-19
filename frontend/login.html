@@ -222,9 +222,9 @@
 
           <!-- YOUR EXISTING #creatorForm AND #brandForm GO RIGHT HERE -->
           <!-- (Use gradient button styling on submit buttons: bg-gradient-to-r from-[#0B35C2] via-[#1749E8] to-[#1982FF] hover:opacity-95 text-white shadow-md shadow-blue-600/20) -->
-          <!-- CREATOR FORM -->
-<!-- CREATOR FORM -->
-<!-- CREATOR FORM -->
+          
+
+              <!-- CREATOR FORM -->
           <form id="creatorForm" onsubmit="handleEmailAuth(event, 'CREATOR')" novalidate class="space-y-3.5">
 
             <!-- STEP PROGRESS INDICATOR (Only visible in Sign Up mode) -->
@@ -378,6 +378,42 @@
                   </ul>
                 </div>
               </div>
+              <!-- Creator Location (City, State) -->
+          <div id="creatorLocationWrapper" class="hidden">
+            <label class="block text-[11px] font-bold uppercase tracking-wider text-slate-500 mb-1">
+              City &amp; State <span class="text-rose-500">*</span>
+            </label>
+            <input
+              type="text"
+              id="creatorLocation"
+              list="indianCitiesList"
+              placeholder="e.g. Mumbai, Maharashtra"
+              class="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 bg-white text-slate-900 placeholder-slate-400 text-sm focus:outline-none focus:border-[#008CFF]"
+            />
+            <datalist id="indianCitiesList">
+              <option value="Mumbai, Maharashtra"></option>
+              <option value="Pune, Maharashtra"></option>
+              <option value="Delhi, Delhi"></option>
+              <option value="Bengaluru, Karnataka"></option>
+              <option value="Hyderabad, Telangana"></option>
+              <option value="Chennai, Tamil Nadu"></option>
+              <option value="Kolkata, West Bengal"></option>
+              <option value="Ahmedabad, Gujarat"></option>
+              <option value="Surat, Gujarat"></option>
+              <option value="Jaipur, Rajasthan"></option>
+              <option value="Lucknow, Uttar Pradesh"></option>
+              <option value="Noida, Uttar Pradesh"></option>
+              <option value="Gurugram, Haryana"></option>
+              <option value="Chandigarh, Chandigarh"></option>
+              <option value="Indore, Madhya Pradesh"></option>
+              <option value="Nagpur, Maharashtra"></option>
+              <option value="Nashik, Maharashtra"></option>
+              <option value="Thane, Maharashtra"></option>
+              <option value="Navi Mumbai, Maharashtra"></option>
+              <option value="Kochi, Kerala"></option>
+            </datalist>
+            <p class="text-[11px] text-slate-400 mt-1">Used to match you with local &amp; regional D2C brand campaigns.</p>
+          </div>
 
               <div>
                 <div class="flex justify-between items-center mb-1">
@@ -714,7 +750,7 @@
     });
 
     function syncCreatorFormMode(isReg) {
-      ["creatorSignupStep1Fields", "creatorStep1NextBtn", "creatorNicheWrapper", "creatorStep4BackBtn"]
+      ["creatorSignupStep1Fields", "creatorStep1NextBtn", "creatorNicheWrapper", "creatorLocationWrapper", "creatorStep4BackBtn"]
         .forEach(id => document.getElementById(id)?.classList.toggle("hidden", !isReg));
       const ind = document.getElementById("creatorStepIndicator");
       ind?.classList.toggle("hidden", !isReg);
@@ -815,7 +851,7 @@
         "Step 1 of 4 — Basic Info",
         "Step 2 of 4 — Age & Consent",
         "Step 3 of 4 — Creator Profile",
-        "Step 4 of 4 — Niche & Password"
+        "Step 4 of 4 — Niche, Location & Password"
       ][step];
     }
 
@@ -965,6 +1001,9 @@
           const primary_niche = document.getElementById("creatorPrimaryNiche").value.trim();
           if (!primary_niche) return showAlert("Please select your Primary Content Niche.");
 
+          const location = document.getElementById("creatorLocation").value.trim();
+          if (!location) return showAlert("Please enter your City & State (e.g. Mumbai, Maharashtra).");
+
           const dob = document.getElementById("creatorDob").value;
           const age = evaluateCreatorAge();
           if (!dob || age === null || age < 13 || age > 100) {
@@ -995,7 +1034,8 @@
             primary_platform: document.getElementById("creatorPlatform").value,
             follower_tier: document.getElementById("creatorFollowerTier").value,
             profile_link: document.getElementById("creatorProfileLink").value.trim(),
-            primary_niche
+            primary_niche,
+            location
           };
         } else {
           const company_name = document.getElementById("brandCompanyName").value.trim();

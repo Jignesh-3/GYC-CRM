@@ -220,6 +220,7 @@ class RegisterRequest(BaseModel):
     follower_tier: Optional[str] = None
     profile_link: Optional[str] = None
     primary_niche: Optional[str] = None
+    location: Optional[str] = None  # e.g., "Mumbai, Maharashtra"
     # Creator Age & Parental Consent Fields
     dob: Optional[date] = None
     is_minor: Optional[bool] = False
@@ -240,6 +241,7 @@ class CreatorOnboardingRequest(BaseModel):
     follower_tier: str
     profile_link: str
     primary_niche: str
+    location: Optional[str] = None  # change to `location: str` if mandatory
     
 class BrandOnboardingRequest(BaseModel):
     company_name: str

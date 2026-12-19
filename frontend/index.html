@@ -1991,6 +1991,41 @@ button.is-refreshing {
           <ul id="obNicheList" class="max-h-44 overflow-y-auto divide-y divide-slate-50 text-sm text-slate-700"></ul>
         </div>
       </div>
+      <div>
+  <label class="block text-[11px] font-bold uppercase tracking-wider text-slate-500 mb-1">
+    City &amp; State <span class="text-rose-500">*</span>
+  </label>
+  <input
+    type="text"
+    id="obLocation"
+    list="obIndianCitiesList"
+    required
+    placeholder="e.g. Mumbai, Maharashtra"
+    class="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 bg-white text-slate-900 placeholder-slate-400 text-sm focus:outline-none focus:border-[#008CFF]"
+  />
+  <datalist id="obIndianCitiesList">
+    <option value="Mumbai, Maharashtra"></option>
+    <option value="Pune, Maharashtra"></option>
+    <option value="Delhi, Delhi"></option>
+    <option value="Bengaluru, Karnataka"></option>
+    <option value="Hyderabad, Telangana"></option>
+    <option value="Chennai, Tamil Nadu"></option>
+    <option value="Kolkata, West Bengal"></option>
+    <option value="Ahmedabad, Gujarat"></option>
+    <option value="Surat, Gujarat"></option>
+    <option value="Jaipur, Rajasthan"></option>
+    <option value="Lucknow, Uttar Pradesh"></option>
+    <option value="Noida, Uttar Pradesh"></option>
+    <option value="Gurugram, Haryana"></option>
+    <option value="Chandigarh, Chandigarh"></option>
+    <option value="Indore, Madhya Pradesh"></option>
+    <option value="Nagpur, Maharashtra"></option>
+    <option value="Nashik, Maharashtra"></option>
+    <option value="Thane, Maharashtra"></option>
+    <option value="Navi Mumbai, Maharashtra"></option>
+    <option value="Kochi, Kerala"></option>
+  </datalist>
+</div>
 
       <button type="submit" id="obSubmitBtn" class="w-full py-3 rounded-xl bg-[#008CFF] hover:bg-[#1749E8] text-white font-bold text-sm transition">
         Save & Unlock Creator Studio →
@@ -2062,6 +2097,13 @@ button.is-refreshing {
       return;
     }
 
+    const location = document.getElementById("obLocation").value.trim();
+    if (!location) {
+      alertEl.textContent = "Please enter your City & State (e.g. Mumbai, Maharashtra).";
+      alertEl.classList.remove("hidden");
+      return;
+    }
+
     const btn = document.getElementById("obSubmitBtn");
     btn.disabled = true;
     btn.textContent = "Saving Profile...";
@@ -2092,7 +2134,8 @@ button.is-refreshing {
           primary_platform: document.getElementById("obPlatform").value,
           follower_tier: document.getElementById("obTier").value,
           profile_link: document.getElementById("obLink").value.trim(),
-          primary_niche
+          primary_niche,
+          location
         })
       });
       const data = await res.json();

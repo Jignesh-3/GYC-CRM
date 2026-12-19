@@ -277,6 +277,7 @@ async def list_influencers(
             i.name,
             i.email,
             i.phone_number,
+            i.location,
             i.registration_fee_status,
             i.is_blacklisted,
             i.blacklist_reason,
@@ -2096,11 +2097,12 @@ async def complete_creator_onboarding(
     tier = (payload.follower_tier or "").strip()
     link = (payload.profile_link or "").strip()
     niche = (payload.primary_niche or "").strip()
+    location = (payload.location or "").strip()
 
-    if not all([phone, handle, platform, tier, link, niche]):
+    if not all([phone, handle, platform, tier, link, niche, location]):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail="All 6 fields are required to unlock your Creator account.",
+            detail="All 7 fields are required to unlock your Creator account.",
         )
 
     if not phone.isdigit() or len(phone) != 10:
@@ -2133,10 +2135,11 @@ async def complete_creator_onboarding(
             """
             UPDATE influencers
             SET phone_number = %s, creator_handle = %s, primary_platform = %s,
-                follower_tier = %s, profile_link = %s, primary_niche = %s
+                follower_tier = %s, profile_link = %s, primary_niche = %s,
+                location = %s
             WHERE id = %s
             """,
-            (phone, handle, platform, tier, link, niche, influencer_id),
+            (phone, handle, platform, tier, link, niche, location, influencer_id),
         )
         if hasattr(upd, "__await__"):
             await upd
@@ -2238,11 +2241,12 @@ async def register_user(request: Request, response: Response, payload: RegisterR
         follower_tier = (payload.follower_tier or "").strip()
         profile_link = (payload.profile_link or "").strip()
         primary_niche = (payload.primary_niche or "").strip()
+        location = (payload.location or "").strip()
 
-        if not all([phone, creator_handle, primary_platform, follower_tier, profile_link, primary_niche]):
+        if not all([phone, creator_handle, primary_platform, follower_tier, profile_link, primary_niche, location]):
             raise HTTPException(
                 status_code=400,
-                detail="All creator profile fields (WhatsApp/phone, handle, platform, follower count, profile link, and primary niche) are required.",
+                detail="All creator profile fields (WhatsApp/phone, handle, platform, follower count, profile link, primary niche, and location) are required.",
             )
         if not phone.isdigit() or len(phone) != 10:
             raise HTTPException(status_code=400, detail="Phone number must be exactly 10 digits.")
@@ -2347,9 +2351,9 @@ async def register_user(request: Request, response: Response, payload: RegisterR
                 INSERT INTO influencers (
                     id, name, email, phone_number, password_hash,
                     creator_handle, primary_platform, follower_tier, profile_link, primary_niche,
-                    dob, is_minor, parent_consent_given, parent_name, parent_contact, parent_consent_at
+                    location, dob, is_minor, parent_consent_given, parent_name, parent_contact, parent_consent_at
                 )
-                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                 """,
                 (
                     influencer_id,
@@ -2362,6 +2366,7 @@ async def register_user(request: Request, response: Response, payload: RegisterR
                     follower_tier,
                     profile_link,
                     primary_niche,
+                    location,
                     payload.dob,
                     is_minor,
                     parent_consent_given,
