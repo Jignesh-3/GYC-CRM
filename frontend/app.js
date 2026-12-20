@@ -137,7 +137,10 @@ window.applyAffiliateButtonAccess(
   localStorage.getItem("raw_role") || ""
 );
 
-
+const activeBrandId =
+  localStorage.getItem("active_brand_id") ||
+  localStorage.getItem("brand_id") ||
+  "";
 window.loadBrandPortalData = async function() {
   const res = await fetch(`${API_BASE_URL}/brand/portal-data`, {
     credentials: 'include'

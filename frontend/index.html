@@ -2122,7 +2122,7 @@ button.is-refreshing {
       return;
     }
 
-    const terms_accepted = document.getElementById("obTermsCheckbox").checked;
+    const terms_accepted = document.getElementById("creatorTermsCheckbox").checked;
     if (!terms_accepted) {
       alertEl.textContent = "Please accept the Terms of Service and Privacy Policy to unlock your Creator account.";
       alertEl.classList.remove("hidden");
@@ -2430,7 +2430,7 @@ button.is-refreshing {
       return;
     }
 
-    const terms_accepted = document.getElementById("obTermsCheckbox").checked;
+    const terms_accepted = document.getElementById("brandTermsCheckbox")?.checked || false;
     if (!terms_accepted) {
       alertEl.textContent = "Please accept the Terms of Service and Privacy Policy to unlock your Brand account.";
       alertEl.classList.remove("hidden");
