@@ -3,6 +3,11 @@ import ssl
 import aiomysql
 from contextlib import asynccontextmanager
 from dotenv import load_dotenv
+import ssl
+
+ssl_ctx = ssl.create_default_context()
+ssl_ctx.check_hostname = False
+ssl_ctx.verify_mode = ssl.CERT_NONE
 
 # Load credentials from .env
 load_dotenv()
@@ -21,18 +26,13 @@ _pool: aiomysql.Pool | None = None
 
 
 def _get_ssl_context() -> ssl.SSLContext | None:
-    """Builds a TLS context when DB_SSL=true (required for TiDB Cloud)."""
+    """Builds a TLS context when DB_SSL=true."""
     if not DB_SSL:
         return None
-    try:
-        import certifi
-        return ssl.create_default_context(cafile=certifi.where())
-    except ImportError:
-        ctx = ssl.create_default_context()
-        ctx.check_hostname = False
-        ctx.verify_mode = ssl.CERT_NONE
-        return ctx
-
+    ctx = ssl.create_default_context()
+    ctx.check_hostname = False
+    ctx.verify_mode = ssl.CERT_NONE
+    return ctx
 
 async def init_db_pool():
     """Initializes the async MySQL connection pool during FastAPI startup."""
@@ -50,7 +50,7 @@ async def init_db_pool():
             autocommit=False,  # Strict transaction boundary control
             charset="utf8mb4",
             cursorclass=aiomysql.DictCursor,  # Returns rows as Python dictionaries
-            ssl=_get_ssl_context(),
+            ssl=_get_ssl_context()
         )
         print("✓ MySQL Connection Pool initialized successfully.")
 
