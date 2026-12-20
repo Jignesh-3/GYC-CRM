@@ -2409,7 +2409,7 @@ async def register_user(request: Request, response: Response, payload: RegisterR
         ins_user = cursor.execute(
             """
             INSERT INTO users (id, email, password_hash, role, brand_id, influencer_id, is_active, terms_accepted, terms_accepted_at)
-            VALUES (%s, %s, %s, %s, %s, %s, 1)
+            VALUES (%s, %s, %s, %s, %s, %s, 1, 1, %s)
             """,
             (new_user_id, email, hashed_pw, assigned_role, brand_id, influencer_id, terms_accepted_at),
         )
