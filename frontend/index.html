@@ -2355,6 +2355,25 @@ button.is-refreshing {
       renderObBrandObjs();
     }
   }
+  function syncObBrandObjectives() {
+    const checked = Array.from(
+      document.querySelectorAll('#obBrandObjMenu input[type="checkbox"]:checked')
+    ).map(cb => cb.value.trim()).filter(Boolean);
+
+    const hiddenInput = document.getElementById("obBrandObjective");
+    const lbl = document.getElementById("obBrandObjLabel");
+
+    if (hiddenInput) hiddenInput.value = checked.join(", ");
+    if (lbl) {
+      if (checked.length) {
+        lbl.textContent = checked.join(", ");
+        lbl.classList.replace("text-slate-400", "text-slate-900");
+      } else {
+        lbl.textContent = "Select objectives...";
+        lbl.classList.replace("text-slate-900", "text-slate-400");
+      }
+    }
+  }
 
   function toggleObBrandObjPick(obj) {
     const hiddenInput = document.getElementById("obBrandObjective");
