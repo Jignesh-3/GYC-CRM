@@ -3323,11 +3323,6 @@ async def redirect_affiliate_link(slug: str):
     return RedirectResponse(url=target_url, status_code=302)
 
 
-@app.get("/")
-async def root_redirect():
-    return RedirectResponse(url="/login.html", status_code=302)
-
-
 @app.get("/api/v1/auth/config")
 async def get_auth_config():
     return {
@@ -3340,46 +3335,47 @@ BASE_DIR = Path(__file__).resolve().parent.parent  # Points to omniplus/
 FRONTEND_DIR = BASE_DIR / "frontend"
 
 if FRONTEND_DIR.exists():
-    # 1. Direct explicit routes (keep `/` handled solely by root_redirect above)
+    # 1. Explicit clean routes (single `/` route serving index.html)
+    @app.get("/")
+    async def serve_index():
+        return FileResponse(FRONTEND_DIR / "index.html")
+
+    @app.get("/index.html")
+    async def redirect_index_html(request: Request):
+        query = f"?{request.url.query}" if request.url.query else ""
+        return RedirectResponse(url=f"/{query}", status_code=301)
+
     @app.get("/login")
     async def serve_login():
         return FileResponse(FRONTEND_DIR / "login.html")
 
-@app.get("/login.html")
-async def redirect_login_html():
-    return RedirectResponse(url="/login", status_code=301)
+    @app.get("/login.html")
+    async def redirect_login_html():
+        return RedirectResponse(url="/login", status_code=301)
 
-@app.get("/")
-async def serve_index():
-    return FileResponse(FRONTEND_DIR / "index.html")
+    @app.get("/affiliate-links")
+    async def serve_affiliate_links_page():
+        return FileResponse(FRONTEND_DIR / "affiliate_links.html")
 
-@app.get("/index.html")
-async def redirect_index_html():
-    return RedirectResponse(url="/", status_code=301)
+    @app.get("/affiliate_links.html")
+    async def redirect_affiliate_links_html():
+        return RedirectResponse(url="/affiliate-links", status_code=301)
 
-@app.get("/affiliate-links")
-async def serve_affiliate_links_page():
-    return FileResponse(FRONTEND_DIR / "affiliate_links.html")
+    @app.get("/privacy-policy")
+    async def serve_privacy_policy():
+        return FileResponse(FRONTEND_DIR / "privacy-policy.html")
 
-@app.get("/affiliate_links.html")
-async def redirect_affiliate_links_html():
-    return RedirectResponse(url="/affiliate-links", status_code=301)
+    @app.get("/privacy-policy.html")
+    async def redirect_privacy_policy_html():
+        return RedirectResponse(url="/privacy-policy", status_code=301)
 
-@app.get("/privacy-policy")
-async def serve_privacy_policy():
-    return FileResponse(FRONTEND_DIR / "privacy-policy.html")
+    @app.get("/security-policy")
+    async def serve_security_policy():
+        return FileResponse(FRONTEND_DIR / "security-policy.html")
 
-@app.get("/privacy-policy.html")
-async def redirect_privacy_policy_html():
-    return RedirectResponse(url="/privacy-policy", status_code=301)
-
-@app.get("/security-policy")
-async def serve_security_policy():
-    return FileResponse(FRONTEND_DIR / "security-policy.html")
-
-@app.get("/security-policy.html")
-async def redirect_security_policy_html():
-    return RedirectResponse(url="/security-policy", status_code=301)
+    @app.get("/security-policy.html")
+    async def redirect_security_policy_html():
+        return RedirectResponse(url="/security-policy", status_code=301)
 
     # 2. Mount static folder for CSS, JS, and other assets (MUST remain the very last route)
     app.mount("/", StaticFiles(directory=str(FRONTEND_DIR), html=True), name="static")
