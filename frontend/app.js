@@ -5,6 +5,7 @@
 
 import { ApiClient } from './api.js';
 import { ModalController } from './modal.js';
+const API_BASE_URL = window.API_BASE_URL || window.location.origin;
 
 // Application State
 const state = {

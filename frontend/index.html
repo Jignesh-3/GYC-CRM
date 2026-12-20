@@ -2323,6 +2323,69 @@ button.is-refreshing {
     }
   });
 
+  const OB_OBJECTIVES = [
+    "Brand Awareness",
+    "Product Launch",
+    "Sales & Conversions",
+    "UGC / Content Creation",
+    "App Installs",
+    "Event Promotion"
+  ];
+
+  function renderObBrandObjs() {
+    const listEl = document.getElementById("obBrandObjList");
+    const hiddenInput = document.getElementById("obBrandObjective");
+    if (!listEl) return;
+    const selected = hiddenInput?.value
+      ? hiddenInput.value.split(",").map(s => s.trim()).filter(Boolean)
+      : [];
+    listEl.innerHTML = OB_OBJECTIVES.map(obj => {
+      const isChecked = selected.includes(obj);
+      return `<li onclick="toggleObBrandObjPick('${obj}')" class="px-3.5 py-2 cursor-pointer hover:bg-[#1749E8]/10 hover:text-[#1749E8] flex justify-between items-center text-sm">
+        <span>${obj}</span>
+        ${isChecked ? '<span class="text-[#1749E8] font-bold">✓</span>' : ''}
+      </li>`;
+    }).join("");
+  }
+
+  function toggleObBrandObjMenu() {
+    const m = document.getElementById("obBrandObjMenu");
+    if (!m) return;
+    if (!m.classList.toggle("hidden")) {
+      renderObBrandObjs();
+    }
+  }
+
+  function toggleObBrandObjPick(obj) {
+    const hiddenInput = document.getElementById("obBrandObjective");
+    const lbl = document.getElementById("obBrandObjLabel");
+    let selected = hiddenInput?.value
+      ? hiddenInput.value.split(",").map(s => s.trim()).filter(Boolean)
+      : [];
+    if (selected.includes(obj)) {
+      selected = selected.filter(item => item !== obj);
+    } else {
+      selected.push(obj);
+    }
+    if (hiddenInput) hiddenInput.value = selected.join(", ");
+    if (lbl) {
+      if (selected.length) {
+        lbl.textContent = selected.join(", ");
+        lbl.classList.replace("text-slate-400", "text-slate-900");
+      } else {
+        lbl.textContent = "Select objectives...";
+        lbl.classList.replace("text-slate-900", "text-slate-400");
+      }
+    }
+    renderObBrandObjs();
+  }
+
+  document.addEventListener("click", e => {
+    if (!document.getElementById("obBrandObjWrap")?.contains(e.target)) {
+      document.getElementById("obBrandObjMenu")?.classList.add("hidden");
+    }
+  });
+
   window.addEventListener("DOMContentLoaded", () => {
     const role = (localStorage.getItem("gyc_role") || localStorage.getItem("user_role") || "").toUpperCase();
     const needsOnboarding = localStorage.getItem("gyc_onboarding_required") === "true";
@@ -2350,7 +2413,7 @@ button.is-refreshing {
 
     const terms_accepted = document.getElementById("obTermsCheckbox").checked;
     if (!terms_accepted) {
-      alertEl.textContent = "Please accept the Terms of Service and Privacy Policy to unlock your Creator account.";
+      alertEl.textContent = "Please accept the Terms of Service and Privacy Policy to unlock your Brand account.";
       alertEl.classList.remove("hidden");
       return;
     }
