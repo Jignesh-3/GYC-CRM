@@ -2027,6 +2027,24 @@ button.is-refreshing {
   </datalist>
 </div>
 
+<!-- Terms & Privacy Acceptance (Sign Up mode only) -->
+<div id="creatorTermsWrapper" class="hidden pt-1">
+  <label class="flex items-start gap-2.5 cursor-pointer select-none">
+    <input
+      type="checkbox"
+      id="creatorTermsCheckbox"
+      class="mt-0.5 w-4 h-4 rounded border-slate-300 text-[#008CFF] focus:ring-[#008CFF] shrink-0"
+    />
+    <span class="text-xs text-slate-600 leading-snug">
+      I agree to the
+      <a href="https://policies.getyoucollab.com/terms" target="_blank" rel="noopener noreferrer" class="font-semibold text-[#008CFF] hover:underline">Terms of Service</a>
+      and
+      <a href="https://policies.getyoucollab.com/privacy" target="_blank" rel="noopener noreferrer" class="font-semibold text-[#008CFF] hover:underline">Privacy Policy</a>.
+      <span class="text-rose-500">*</span>
+    </span>
+  </label>
+</div>
+
       <button type="submit" id="obSubmitBtn" class="w-full py-3 rounded-xl bg-[#008CFF] hover:bg-[#1749E8] text-white font-bold text-sm transition">
         Save & Unlock Creator Studio →
       </button>
@@ -2104,6 +2122,13 @@ button.is-refreshing {
       return;
     }
 
+    const terms_accepted = document.getElementById("obTermsCheckbox").checked;
+    if (!terms_accepted) {
+      alertEl.textContent = "Please accept the Terms of Service and Privacy Policy to unlock your Creator account.";
+      alertEl.classList.remove("hidden");
+      return;
+    }
+
     const btn = document.getElementById("obSubmitBtn");
     btn.disabled = true;
     btn.textContent = "Saving Profile...";
@@ -2135,7 +2160,8 @@ button.is-refreshing {
           follower_tier: document.getElementById("obTier").value,
           profile_link: document.getElementById("obLink").value.trim(),
           primary_niche,
-          location
+          location,
+          terms_accepted
         })
       });
       const data = await res.json();
@@ -2241,6 +2267,24 @@ button.is-refreshing {
         </div>
       </div>
 
+      <!-- Terms & Privacy Acceptance (Brand Sign Up mode only) -->
+<div id="brandTermsWrapper" class="hidden pt-1">
+  <label class="flex items-start gap-2.5 cursor-pointer select-none">
+    <input
+      type="checkbox"
+      id="brandTermsCheckbox"
+      class="mt-0.5 w-4 h-4 rounded border-slate-300 text-[#008CFF] focus:ring-[#008CFF] shrink-0"
+    />
+    <span class="text-xs text-slate-600 leading-snug">
+      I agree to the
+      <a href="https://policies.getyoucollab.com/terms" target="_blank" rel="noopener noreferrer" class="font-semibold text-[#008CFF] hover:underline">Terms of Service</a>
+      and
+      <a href="https://policies.getyoucollab.com/privacy" target="_blank" rel="noopener noreferrer" class="font-semibold text-[#008CFF] hover:underline">Privacy Policy</a>.
+      <span class="text-rose-500">*</span>
+    </span>
+  </label>
+</div>
+
       <button type="submit" id="obBrandSubmitBtn" class="w-full py-3 rounded-xl bg-[#111A2A] hover:bg-[#1749E8] text-white font-bold text-sm transition">
         Save & Unlock Brand Console →
       </button>
@@ -2304,6 +2348,13 @@ button.is-refreshing {
       return;
     }
 
+    const terms_accepted = document.getElementById("obTermsCheckbox").checked;
+    if (!terms_accepted) {
+      alertEl.textContent = "Please accept the Terms of Service and Privacy Policy to unlock your Creator account.";
+      alertEl.classList.remove("hidden");
+      return;
+    }
+
     const btn = document.getElementById("obBrandSubmitBtn");
     btn.disabled = true;
     btn.textContent = "Saving Brand Profile...";
@@ -2334,7 +2385,8 @@ button.is-refreshing {
           social_media_link: document.getElementById("obBrandSocial").value.trim(),
           brand_niche,
           campaign_objectives,
-          estimated_campaign_budget: document.getElementById("obBrandBudget").value
+          estimated_campaign_budget: document.getElementById("obBrandBudget").value,
+          terms_accepted
         })
       });
       const data = await res.json();

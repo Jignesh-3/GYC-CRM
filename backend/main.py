@@ -1983,6 +1983,9 @@ async def google_login(request: Request, response: Response, payload: GoogleLogi
             if not _is_user_active(user.get("is_active")):
                 raise HTTPException(status_code=403, detail="Account is inactive. Contact support.")
 
+            if not user.get("terms_accepted"):
+                onboarding_required = True
+
             existing_role = (user.get("role") or "").strip().upper()
             if existing_role not in ("SUPER_ADMIN", "ADMIN") and existing_role != requested_role:
                 raise HTTPException(
@@ -2104,6 +2107,11 @@ async def complete_creator_onboarding(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="All 7 fields are required to unlock your Creator account.",
         )
+    if not payload.terms_accepted:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="You must accept the Terms of Service and Privacy Policy to unlock your Creator account.",
+        )
 
     if not phone.isdigit() or len(phone) != 10:
         raise HTTPException(
@@ -2143,6 +2151,17 @@ async def complete_creator_onboarding(
         )
         if hasattr(upd, "__await__"):
             await upd
+
+        upd_terms = cursor.execute(
+            """
+            UPDATE users
+            SET terms_accepted = 1, terms_accepted_at = %s
+            WHERE influencer_id = %s
+            """,
+            (datetime.utcnow(), influencer_id),
+        )
+        if hasattr(upd_terms, "__await__"):
+            await upd_terms
 
     return {"status": "ok", "message": "Creator profile completed."}
 
@@ -2215,7 +2234,7 @@ async def complete_brand_onboarding(
 
     return {"status": "ok", "message": "Brand profile completed."}
 
-
+    #Register User
 @app.post("/api/v1/auth/register", response_model=LoginResponse)
 @limiter.limit("10/minute")
 async def register_user(request: Request, response: Response, payload: RegisterRequest):
@@ -2223,6 +2242,12 @@ async def register_user(request: Request, response: Response, payload: RegisterR
     full_name = (payload.full_name or "").strip()
     requested_role = (payload.role or "CREATOR").strip().upper()
     phone = (payload.phone_number or "").strip()
+
+    if not payload.terms_accepted:
+        raise HTTPException(
+            status_code=400,
+            detail="You must accept the Terms of Service and Privacy Policy to create an account.",
+        )
 
     if requested_role not in ("CREATOR", "BRAND_ADMIN"):
         raise HTTPException(status_code=400, detail="Invalid account role selected.")
@@ -2380,12 +2405,13 @@ async def register_user(request: Request, response: Response, payload: RegisterR
             assigned_role = "CREATOR"
 
         new_user_id = str(uuid.uuid4())
+        terms_accepted_at = datetime.utcnow()
         ins_user = cursor.execute(
             """
-            INSERT INTO users (id, email, password_hash, role, brand_id, influencer_id, is_active)
+            INSERT INTO users (id, email, password_hash, role, brand_id, influencer_id, is_active, terms_accepted, terms_accepted_at)
             VALUES (%s, %s, %s, %s, %s, %s, 1)
             """,
-            (new_user_id, email, hashed_pw, assigned_role, brand_id, influencer_id),
+            (new_user_id, email, hashed_pw, assigned_role, brand_id, influencer_id, terms_accepted_at),
         )
         if hasattr(ins_user, "__await__"):
             await ins_user

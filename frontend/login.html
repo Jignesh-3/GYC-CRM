@@ -422,6 +422,23 @@
                 </div>
                 <input type="password" id="creatorPassword" required placeholder="••••••••" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 bg-white text-slate-900 placeholder-slate-400 text-sm focus:outline-none focus:border-[#008CFF]" />
               </div>
+              <!-- Terms & Privacy Acceptance (Sign Up mode only) -->
+<div id="creatorTermsWrapper" class="hidden pt-1">
+  <label class="flex items-start gap-2.5 cursor-pointer select-none">
+    <input
+      type="checkbox"
+      id="creatorTermsCheckbox"
+      class="mt-0.5 w-4 h-4 rounded border-slate-300 text-[#008CFF] focus:ring-[#008CFF] shrink-0"
+    />
+    <span class="text-xs text-slate-600 leading-snug">
+      I agree to the
+      <a href="https://policies.getyoucollab.com/terms" target="_blank" rel="noopener noreferrer" class="font-semibold text-[#008CFF] hover:underline">Terms of Service</a>
+      and
+      <a href="https://policies.getyoucollab.com/privacy" target="_blank" rel="noopener noreferrer" class="font-semibold text-[#008CFF] hover:underline">Privacy Policy</a>.
+      <span class="text-rose-500">*</span>
+    </span>
+  </label>
+</div>
 
               <div class="flex gap-2.5 pt-1">
                 <button type="button" id="creatorStep4BackBtn" onclick="nextCreatorStep(3)" class="hidden w-1/3 py-3 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 font-bold text-sm transition">
@@ -562,6 +579,24 @@
             </div>
             <input type="password" id="brandPassword" required placeholder="••••••••" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 bg-white text-slate-900 placeholder-slate-400 text-sm focus:outline-none focus:border-[#1749E8]" />
           </div>
+
+          <!-- Terms & Privacy Acceptance (Brand Sign Up mode only) -->
+<div id="brandTermsWrapper" class="hidden pt-1">
+  <label class="flex items-start gap-2.5 cursor-pointer select-none">
+    <input
+      type="checkbox"
+      id="brandTermsCheckbox"
+      class="mt-0.5 w-4 h-4 rounded border-slate-300 text-[#008CFF] focus:ring-[#008CFF] shrink-0"
+    />
+    <span class="text-xs text-slate-600 leading-snug">
+      I agree to the
+      <a href="https://policies.getyoucollab.com/terms" target="_blank" rel="noopener noreferrer" class="font-semibold text-[#008CFF] hover:underline">Terms of Service</a>
+      and
+      <a href="https://policies.getyoucollab.com/privacy" target="_blank" rel="noopener noreferrer" class="font-semibold text-[#008CFF] hover:underline">Privacy Policy</a>.
+      <span class="text-rose-500">*</span>
+    </span>
+  </label>
+</div>
 
           <div class="flex gap-2 pt-1">
             <button type="button" id="brandStep3BackBtn" onclick="goBrandStep(2)" class="hidden w-1/3 py-3 rounded-xl border border-slate-300 text-slate-600 font-bold text-sm hover:bg-slate-50 transition">
@@ -750,7 +785,7 @@
     });
 
     function syncCreatorFormMode(isReg) {
-      ["creatorSignupStep1Fields", "creatorStep1NextBtn", "creatorNicheWrapper", "creatorLocationWrapper", "creatorStep4BackBtn"]
+      ["creatorSignupStep1Fields", "creatorStep1NextBtn", "creatorNicheWrapper", "creatorLocationWrapper","creatorTermsWrapper", "creatorStep4BackBtn"]
         .forEach(id => document.getElementById(id)?.classList.toggle("hidden", !isReg));
       const ind = document.getElementById("creatorStepIndicator");
       ind?.classList.toggle("hidden", !isReg);
@@ -885,6 +920,7 @@
     document.getElementById("brandStep3SignupFields").classList.toggle("hidden", !isRegister);
     document.getElementById("brandStep3BackBtn").classList.toggle("hidden", !isRegister);
     document.getElementById("brandForgotLink")?.classList.toggle("hidden", isRegister);
+    document.getElementById("brandTermsWrapper")?.classList.toggle("hidden", !isReg);
 
     const submitBtn = document.getElementById("brandSubmitBtn");
     if (isRegister) {
@@ -1000,6 +1036,10 @@
         if (isCreator) {
           const primary_niche = document.getElementById("creatorPrimaryNiche").value.trim();
           if (!primary_niche) return showAlert("Please select your Primary Content Niche.");
+          const terms_accepted = document.getElementById("creatorTermsCheckbox").checked;
+          if (!terms_accepted) {
+          return showAlert("Please accept the Terms of Service and Privacy Policy to create your account.");
+          }
 
           const location = document.getElementById("creatorLocation").value.trim();
           if (!location) return showAlert("Please enter your City & State (e.g. Mumbai, Maharashtra).");
@@ -1035,7 +1075,8 @@
             follower_tier: document.getElementById("creatorFollowerTier").value,
             profile_link: document.getElementById("creatorProfileLink").value.trim(),
             primary_niche,
-            location
+            location,
+            terms_accepted
           };
         } else {
           const company_name = document.getElementById("brandCompanyName").value.trim();
@@ -1045,10 +1086,15 @@
           const brand_niche = document.getElementById("brandNiche").value.trim();
           const campaign_objectives = document.getElementById("brandCampaignObjective").value;
           const estimated_campaign_budget = document.getElementById("brandEstimatedBudget").value;
+          const terms_accepted = document.getElementById("brandTermsCheckbox").checked;
+          
 
           if (!brand_niche) return showAlert("Please select your Brand Niche.");
           if (!campaign_objectives) return showAlert("Please select your Campaign Objective.");
           if (!estimated_campaign_budget) return showAlert("Please select your Estimated Campaign Budget.");
+          if (!terms_accepted) {
+            return showAlert("Please accept the Terms of Service and Privacy Policy to create your brand account.");
+          }
 
           payload = {
             role,
@@ -1061,7 +1107,8 @@
             social_media_link,
             brand_niche,
             campaign_objectives,
-            estimated_campaign_budget
+            estimated_campaign_budget,
+            terms_accepted
           };
         }
       } else {

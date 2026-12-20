@@ -233,6 +233,7 @@ class RegisterRequest(BaseModel):
     brand_niche: Optional[str] = None
     campaign_objectives: Optional[str] = None
     estimated_campaign_budget: Optional[str] = None
+    terms_accepted: bool = False
 
 class CreatorOnboardingRequest(BaseModel):
     phone_number: str
@@ -242,6 +243,7 @@ class CreatorOnboardingRequest(BaseModel):
     profile_link: str
     primary_niche: str
     location: Optional[str] = None  # change to `location: str` if mandatory
+    terms_accepted: bool = False
     
 class BrandOnboardingRequest(BaseModel):
     company_name: str
@@ -250,6 +252,7 @@ class BrandOnboardingRequest(BaseModel):
     brand_niche: str
     campaign_objectives: str
     estimated_campaign_budget: str
+    terms_accepted: bool = False
 
 # =========================================================
 # AFFILIATE LINKS & ATTRIBUTION ENGINE (/r/{slug})
